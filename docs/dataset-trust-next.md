@@ -71,7 +71,7 @@ Farklılaşma hipotezi, dataset hazırlayan kişinin bir bulgudan kaynak satıra
 | 0 | Çalışma ağacını ve başlangıç ölçümlerini doğrula | Mevcut test sonucu, eski/yeni diff ayrımı, küçük oracle ve benchmark kaydı | Doğrulandı |
 | 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Doğrulandı |
 | 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Doğrulandı |
-| 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Motor ve testler tamam. Ölçek ölçümleri sürüyor. |
+| 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Doğrulandı |
 | 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Doğrulandı |
 
 Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest paketini çalıştır. Durumu ancak ölçülen kanıtla değiştir. Yerel commit'e yalnız o dilimin değişikliklerini al. Özel veri, geçici indeks ve tarama raporları repo dışında kalır. Başarı ölçütü, kullanıcının temiz, etkilenmiş ve kapsamı eksik bir split'i hem CLI hem arayüzde doğru ayırt edebilmesidir.
@@ -100,8 +100,45 @@ Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest
 - İlk 250.000 çeşitli satırlık cross-split koşusu 117,15 saniye ve 792,5 MiB tepe bellekle tamamlandı. İlk gerçek cross-split denemesi ise 916,8 MiB'de kaldı ve beş dakikalık benchmark sınırını aştı. Bu iki ölçüm sonraki Jaccard üst sınırı optimizasyonundan öncedir.
 - Eski tüm kayıt kuralı için 80 train ve 80 test kopyası 6.400 bulgu ve yaklaşık 7,5 MB JSON üretti. Bunun eşleşme gruplarına geçmesi eski finding sözleşmesini etkiler ve ayrı bir sözleşme değişikliği gerektirir.
 
+Son sürümle ayrı süreçlerde gerçek arşivin 255.837 satırı okundu. Sonuçlar
+metin benzerliğini kullanan kurallara aittir. Her iki kural da yoğun
+bucket atlamaları nedeniyle kısmi kapsam bildirdi.
+
+| Gerçek veri koşusu | Süre (s) | Tepe bellek (MiB) | Geçici disk (MiB) | İmza / Jaccard (s) | Aday çift | Atlanan bucket | Bulgu |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Train ile holdout | 294.70 | 928.0 | 8.97 | 54.70 / 19.27 | 2.439.651 | 1.242 | 3.879 |
+| Train içi | 494.08 | 930.5 | 0.04 | 54.46 / 47.86 | 6.079.578 | 1.255 | 1 gruplanmış |
+
+Başlangıç sütunu `8eb2fbc` üzerinde bir koşuyu gösterir. Son sütunlar
+optimize sürümün üç tekrarındaki medyan süreleri ve en yüksek bellek/disk
+değerlerini gösterir. Her senaryo kendi Python sürecinde çalıştı. Süreler bu
+Windows makinesine aittir. 12 başlangıç koşusu ve 36 optimize koşunun tamamı
+bitirildi. Her senaryoda bulgu SHA-256 değerleri iki sürümde eşleşti ve üç
+optimize tekrarda kapsam bilgisi aynı kaldı. Tüm optimize tepe bellek
+değerleri 4 GiB sınırının altında.
+
+| Satır | Veri | Kontrol | Başlangıç s / MiB | Son s / MiB | Disk MiB | İmza / Jaccard s | Aday / atlanan bucket |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 100.000 | Çeşitli | Exact | 1.30 / 70.4 | 1.30 / 71.5 | 0.00 | 0.00 / 0.00 | 0 / 0 |
+| 100.000 | Çeşitli | Cross-split near | 49.51 / 1426.3 | 14.65 / 376.4 | 0.00 | 8.35 / 0.00 | 2595 / 0 |
+| 100.000 | Çeşitli | Train içi near | 49.90 / 1427.5 | 14.01 / 376.5 | 0.00 | 7.95 / 0.01 | 5361 / 0 |
+| 100.000 | Yoğun | Exact | 1.30 / 71.8 | 1.38 / 71.1 | 0.00 | 0.00 / 0.00 | 0 / 0 |
+| 100.000 | Yoğun | Cross-split near | 43.18 / 923.3 | 6.25 / 217.1 | 0.01 | 1.94 / 0.00 | 116 / 472 |
+| 100.000 | Yoğun | Train içi near | 48.32 / 924.2 | 5.99 / 215.8 | 0.01 | 1.91 / 0.00 | 223 / 472 |
+| 250.000 | Çeşitli | Exact | 3.16 / 135.8 | 3.00 / 135.5 | 0.00 | 0.00 / 0.00 | 0 / 0 |
+| 250.000 | Çeşitli | Cross-split near | 128.08 / 3481.0 | 34.09 / 828.8 | 0.00 | 19.42 / 0.02 | 13100 / 1 |
+| 250.000 | Çeşitli | Train içi near | 154.66 / 3481.7 | 35.29 / 827.2 | 0.00 | 20.09 / 0.04 | 25964 / 1 |
+| 250.000 | Yoğun | Exact | 3.40 / 136.7 | 3.16 / 135.3 | 0.00 | 0.00 / 0.00 | 0 / 0 |
+| 250.000 | Yoğun | Cross-split near | 119.69 / 2207.1 | 14.33 / 487.0 | 0.01 | 4.50 / 0.00 | 587 / 472 |
+| 250.000 | Yoğun | Train içi near | 118.00 / 2206.6 | 14.34 / 485.0 | 0.01 | 4.56 / 0.00 | 1390 / 472 |
+
+Tekrar için `python tests/dataset_trust_benchmark.py --repeats 3` kullanılır.
+`--checkout` kaynak snapshot'ını, `--real-root` yerel gerçek tarama kökünü
+seçer. Benchmark ölçümü için `psutil` gerekir.
+
 ### Masaüstü doğrulaması
 
 - `evalproof gui` klasör veya literal dosya seçimi alır. Ortak CLI işlemi arka planda çalışır ve tamamlanan dosyaları gösterir. Sonuç, split etkisini, kapsamı ve ilk bulgu konumlarını gösterir.
 - Yerel Tk testinde klasör seçildi, split ve girdi eşlemeleri yapıldı, kural seçildi, exit 1 sonucu açıldı ve JSON dışa aktarıldı. Ardından bir tarama iptal edildi ve eski rapor yeni sonuç olarak gösterilmedi. Dar pencerede ilk bulgu satırının görünür olduğu doğrulandı.
 - Türkçe karakter ve köşeli parantez içeren tek dosya yolunda CLI ile arka plan süreci aynı raporu verdi. Kardeş dosya indekslenmedi. Temiz wheel, checkout dışında normal kurulumla CLI ve Tk taramasını tamamladı. Release ölçek testi açıkken 487 test geçti, 1 test atlandı.
+- PyArrow 25.0.1 kullanılan ayrı temiz kurulumda Parquet smoke geçti. Bu ortamda release ölçek testi açık olan tam paket 519/519 geçti. Dar pencerede klavye ile kural seçimi ve ilk bulgunun görünürlüğü ayrıca kontrol edildi.
