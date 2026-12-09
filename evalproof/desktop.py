@@ -1,0 +1,562 @@
+"""Local desktop UI over the EvalProof scan entry point."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+import yaml
+
+from evalproof.artifact import create_artifact_from_file, detect_file_format
+from evalproof.cli import main, write_json_report
+from evalproof.config import ConfigError, load_config, parse_and_validate_config_dict
+from evalproof.discovery import discover_files, select_files
+from evalproof.rule_engine import default_registry
+
+
+PROGRESS_PREFIX = "evalproof-progress "
+SPLITS = {"train": "training_dataset", "validation": "evaluation_dataset", "test": "evaluation_dataset"}
+
+
+def scan_arguments(root, files, rule_ids, output, config=None):
+    args = ["scan", str(root), "--json", "--output", str(output), "--rules", ",".join(rule_ids)]
+    if config is not None:
+        args.extend(("--config", str(config)))
+    for path in files or ():
+        args.append(f"--file={path}")
+    return args
+
+
+def _stream_worker(process, messages):
+    with process.stdout:
+        for line in process.stdout:
+            if line.startswith(PROGRESS_PREFIX):
+                messages.put(("progress", json.loads(line[len(PROGRESS_PREFIX):])))
+            elif line.strip():
+                messages.put(("log", line.strip()))
+    messages.put(("exit", process.wait()))
+
+
+def _worker(arguments):
+    def progress(event):
+        print(PROGRESS_PREFIX + json.dumps(event, ensure_ascii=True), flush=True)
+
+    return main(arguments, progress=progress)
+
+
+def _source_config(root, config):
+    if config.config_path is None:
+        return {}
+    with (root / config.config_path).open(encoding="utf-8") as stream:
+        return yaml.safe_load(stream) or {}
+
+
+def _selected_root(paths):
+    return Path(os.path.commonpath([str(Path(path).resolve().parent) for path in paths]))
+
+
+class Desktop:
+    def __init__(self, window, tk, ttk, dialogs):
+        self.window, self.tk, self.ttk = window, tk, ttk
+        self.file_dialog, self.message_box = dialogs
+        self.root = None
+        self.files = None
+        self.source_config = {}
+        self.paths = []
+        self.overrides = {}
+        self.detected_roles = {}
+        self.report = None
+        self.process = None
+        self.scratch = None
+        self.cancelled = False
+        self.closing = False
+        self.messages = SimpleQueue()
+        self.rules = default_registry.get_all_rules()
+        self.finding_details = {}
+        self.folder_text = tk.StringVar(value="No dataset selected")
+        self.status = tk.StringVar(value="Ready")
+        self.split = tk.StringVar(value="")
+        self.fields = tk.StringVar()
+        self.message_field = tk.StringVar()
+        self.message_roles = tk.StringVar()
+        self.rule_description = tk.StringVar()
+        window.title("EvalProof")
+        window.geometry("1040x720")
+        window.minsize(760, 570)
+        window.protocol("WM_DELETE_WINDOW", self.close)
+        self.build()
+
+    def build(self):
+        tk, ttk = self.tk, self.ttk
+        background, foreground, accent = "#f3f6f5", "#172722", "#176449"
+        self.window.configure(background=background)
+        style = ttk.Style(self.window)
+        style.theme_use("clam")
+        style.configure(".", background=background, foreground=foreground, font=("Segoe UI", 10))
+        style.configure("Heading.TLabel", font=("Segoe UI", 22, "bold"), foreground=foreground)
+        style.configure("Status.TLabel", font=("Segoe UI", 10, "bold"), foreground=accent)
+        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", rowheight=27)
+        style.configure("Treeview.Heading", background="#e3ebe7", relief="flat", padding=(6, 6))
+        style.configure("Accent.TButton", background=accent, foreground="#ffffff", padding=(13, 6))
+        style.map("Accent.TButton", background=[("disabled", "#aabbb2"), ("active", "#0e4c36")])
+        style.map("Treeview", background=[("selected", "#c7e5d7")], foreground=[("selected", foreground)])
+        style.configure("TButton", padding=(8, 5))
+
+        page = ttk.Frame(self.window, padding=14)
+        page.pack(fill="both", expand=True)
+        ttk.Label(page, text="EvalProof", style="Heading.TLabel").pack(anchor="w")
+
+        toolbar = ttk.Frame(page)
+        toolbar.pack(fill="x", pady=(6, 7))
+        self.folder_button = ttk.Button(toolbar, text="Choose folder", command=self.choose_folder)
+        self.files_button = ttk.Button(toolbar, text="Choose files", command=self.choose_files)
+        self.folder_button.pack(side="left", padx=(0, 6))
+        self.files_button.pack(side="left")
+        self.run_button = ttk.Button(toolbar, text="Run scan", style="Accent.TButton", command=self.start)
+        self.run_button.pack(side="right")
+        self.cancel_button = ttk.Button(toolbar, text="Cancel", command=self.cancel, state="disabled")
+        self.cancel_button.pack(side="right", padx=6)
+        ttk.Entry(page, textvariable=self.folder_text, state="readonly").pack(fill="x", pady=(0, 8))
+
+        self.tabs = ttk.Notebook(page)
+        self.tabs.pack(fill="both", expand=True)
+        inputs = ttk.Frame(self.tabs, padding=10)
+        results = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(inputs, text="Inputs")
+        self.tabs.add(results, text="Results")
+        self.results_tab = results
+
+        inputs.columnconfigure(0, weight=3, uniform="inputs")
+        inputs.columnconfigure(1, weight=2, uniform="inputs")
+        inputs.rowconfigure(0, weight=1)
+        datasets = ttk.Frame(inputs, padding=(0, 0, 10, 0))
+        datasets.grid(row=0, column=0, sticky="nsew")
+        rules = ttk.Frame(inputs)
+        rules.grid(row=0, column=1, sticky="nsew")
+
+        ttk.Label(datasets, text="Datasets").pack(anchor="w")
+        self.input_table = self.table(datasets, ("File", "Split / role", "Model input"), (170, 94, 125), height=4)
+        self.input_table.bind("<<TreeviewSelect>>", self.show_mapping)
+        editor = ttk.Frame(datasets)
+        editor.pack(before=self.input_table.master, side="bottom", fill="x", pady=(5, 0))
+        editor.columnconfigure(1, weight=1)
+        for row, (name, variable) in enumerate((
+            ("Split", self.split), ("Text fields", self.fields),
+            ("Message field", self.message_field), ("Message roles", self.message_roles),
+        )):
+            ttk.Label(editor, text=name).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=1)
+            if row == 0:
+                control = ttk.Combobox(editor, textvariable=variable, values=("", *SPLITS), state="readonly")
+            else:
+                control = ttk.Entry(editor, textvariable=variable)
+            control.grid(row=row, column=1, sticky="ew", pady=1)
+        self.mapping_button = ttk.Button(editor, text="Apply mapping", command=self.apply_mapping)
+        self.mapping_button.grid(row=4, column=1, sticky="e", pady=(5, 0))
+
+        rule_header = ttk.Frame(rules)
+        rule_header.pack(fill="x")
+        ttk.Label(rule_header, text="Rules").pack(side="left")
+        ttk.Button(rule_header, text="Select all", command=self.select_all_rules).pack(side="right")
+        rule_frame = ttk.Frame(rules)
+        rule_frame.pack(fill="both", expand=True, pady=(4, 6))
+        self.rule_list = tk.Listbox(
+            rule_frame, selectmode="extended", exportselection=False, borderwidth=1,
+            relief="solid", background="#ffffff", foreground=foreground,
+            selectbackground="#c7e5d7", selectforeground=foreground,
+            font=("Segoe UI", 10), activestyle="dotbox",
+        )
+        scroll = ttk.Scrollbar(rule_frame, command=self.rule_list.yview)
+        horizontal = ttk.Scrollbar(rule_frame, orient="horizontal", command=self.rule_list.xview)
+        self.rule_list.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        scroll.pack(side="right", fill="y")
+        horizontal.pack(side="bottom", fill="x")
+        self.rule_list.pack(fill="both", expand=True)
+        for rule in self.rules:
+            self.rule_list.insert("end", rule.id.split(".", 1)[-1].replace("_", " "))
+        self.select_all_rules()
+        self.rule_list.bind("<<ListboxSelect>>", self.describe_rule)
+        description = ttk.Label(rules, textvariable=self.rule_description, wraplength=280, anchor="nw")
+        description.pack(before=rule_frame, side="bottom", fill="x")
+        rules.bind("<Configure>", lambda event: description.configure(wraplength=max(160, event.width - 8)))
+
+        result_header = ttk.Frame(results)
+        result_header.pack(fill="x", pady=(0, 6))
+        self.result_summary = tk.StringVar(value="No scan results")
+        ttk.Label(result_header, textvariable=self.result_summary, style="Status.TLabel").pack(side="left")
+        self.export_button = ttk.Button(result_header, text="Export JSON", command=self.export, state="disabled")
+        self.export_button.pack(side="right")
+        result_tables = ttk.Frame(results)
+        result_tables.pack(fill="both", expand=True)
+        result_tables.columnconfigure(0, weight=1)
+        comparisons, findings = ttk.Frame(result_tables), ttk.Frame(result_tables)
+        for i, frame in enumerate((comparisons, findings)):
+            result_tables.rowconfigure(i, weight=1, uniform="results")
+            frame.grid(row=i, column=0, sticky="nsew")
+        self.pair_table = self.table(
+            comparisons, ("Comparison", "Split pair", "Affected / comparable / total", "Coverage"),
+            (160, 145, 215, 120), height=4,
+        )
+        self.finding_table = self.table(findings, ("Rule or diagnostic", "Severity", "Location"), (270, 80, 240), height=4)
+        self.finding_table.bind("<<TreeviewSelect>>", self.show_finding)
+        self.finding_text = tk.StringVar()
+        details = ttk.Label(results, textvariable=self.finding_text, anchor="nw", wraplength=680)
+        details.pack(before=result_tables, side="bottom", fill="x", pady=(6, 0))
+        results.bind("<Configure>", lambda event: details.configure(wraplength=max(280, event.width - 24)))
+
+        footer = ttk.Frame(page)
+        footer.pack(before=self.tabs, side="bottom", fill="x", pady=(7, 0))
+        ttk.Label(footer, textvariable=self.status, style="Status.TLabel").pack(side="left")
+        self.progress = ttk.Progressbar(footer, mode="determinate", length=155)
+        self.progress.pack(side="right")
+        self.run_button.configure(state="disabled")
+
+    def table(self, parent, columns, widths, height):
+        ttk = self.ttk
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True, pady=(4, 2))
+        table = ttk.Treeview(frame, columns=columns, show="headings", height=height, selectmode="browse")
+        for name, width in zip(columns, widths):
+            table.heading(name, text=name)
+            table.column(name, width=width, minwidth=45, stretch=True)
+        scroll = ttk.Scrollbar(frame, command=table.yview)
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=table.xview)
+        table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        scroll.pack(side="right", fill="y")
+        horizontal.pack(side="bottom", fill="x")
+        table.pack(fill="both", expand=True)
+        return table
+
+    def select_all_rules(self):
+        self.rule_list.selection_set(0, "end")
+        self.describe_rule()
+
+    def describe_rule(self, _event=None):
+        selection = self.rule_list.curselection()
+        if not selection:
+            self.rule_description.set("")
+            return
+        rule = self.rules[self.rule_list.index("active")]
+        self.rule_description.set(rule.description)
+
+    def choose_folder(self):
+        chosen = self.file_dialog.askdirectory(parent=self.window, title="Choose dataset folder", mustexist=True)
+        if chosen:
+            self.open_inputs(Path(chosen))
+
+    def choose_files(self):
+        chosen = self.file_dialog.askopenfilenames(
+            parent=self.window, title="Choose dataset files",
+            filetypes=[("Dataset files", "*.json *.jsonl *.ndjson *.csv *.yaml *.yml *.toml *.parquet *.txt *.md"),
+                       ("All files", "*")],
+        )
+        if chosen:
+            try:
+                self.open_inputs(_selected_root(chosen), list(chosen))
+            except ValueError as error:
+                self.message_box.showerror("Cannot select these files", str(error), parent=self.window)
+
+    def open_inputs(self, root, files=None):
+        try:
+            root = root.resolve()
+            resolved_files = None if files is None else select_files(str(root), files)
+            config = load_config(str(root))
+            document = _source_config(root, config)
+            paths = discover_files(str(root), config) if resolved_files is None else resolved_files
+            paths = [path for path in paths if detect_file_format(path) is not None]
+        except (ConfigError, OSError, ValueError) as error:
+            self.message_box.showerror("Cannot open dataset", str(error), parent=self.window)
+            return
+        self.root, self.files, self.paths = root, resolved_files, paths
+        self.source_config = document
+        self.overrides = {
+            item.path: deepcopy(raw)
+            for item, raw in zip(config.artifacts, document.get("artifacts", ()))
+            if resolved_files is None or item.path in resolved_files
+        }
+        for path, override in self.overrides.items():
+            override["path"] = path
+        self.detected_roles = {
+            path: sorted(create_artifact_from_file(str(root), path, config).roles) for path in paths
+        }
+        self.folder_text.set(str(root))
+        self.clear_results()
+        self.refresh_inputs()
+        self.status.set(f"{len(paths)} files selected")
+        self.tabs.select(0)
+        self.rule_list.selection_clear(0, "end")
+        for i, rule in enumerate(self.rules):
+            if rule.id not in config.disabled_rules:
+                self.rule_list.selection_set(i)
+        self.describe_rule()
+        self.run_button.configure(state="normal" if paths else "disabled")
+
+    def refresh_inputs(self, selected=None):
+        self.input_table.delete(*self.input_table.get_children())
+        for path in self.paths:
+            override = self.overrides.get(path, {})
+            settings = override.get("model_input", {})
+            fields = list(settings.get("fields", ()))
+            if "messages" in settings:
+                fields.append(settings["messages"]["field"] + " (" + ", ".join(settings["messages"]["roles"]) + ")")
+            inferred = [role.removesuffix("_dataset").replace("_", " ") for role in self.detected_roles[path]]
+            split = override.get("split") or ", ".join(inferred)
+            self.input_table.insert("", "end", iid=path, values=(path, split, ", ".join(fields)))
+        target = selected or next(iter(self.paths), None)
+        if target:
+            self.input_table.selection_set(target)
+            self.input_table.focus(target)
+        self.show_mapping()
+
+    def show_mapping(self, _event=None):
+        selected = self.input_table.selection()
+        item = self.overrides.get(selected[0], {}) if selected else {}
+        self.split.set(item.get("split", ""))
+        settings = item.get("model_input", {})
+        self.fields.set(", ".join(settings.get("fields", ())))
+        messages = settings.get("messages", {})
+        self.message_field.set(messages.get("field", ""))
+        self.message_roles.set(", ".join(messages.get("roles", ())))
+        self.mapping_button.configure(state="normal" if selected and self.process is None else "disabled")
+
+    def apply_mapping(self):
+        selected = self.input_table.selection()
+        if not selected:
+            return
+        path = selected[0]
+        override = deepcopy(self.overrides.get(path, {"path": path, "roles": self.detected_roles[path]}))
+        new_split = self.split.get()
+        fields = [field.strip() for field in self.fields.get().split(",") if field.strip()]
+        roles = [role.strip() for role in self.message_roles.get().split(",") if role.strip()]
+        message_field = self.message_field.get().strip()
+        override.pop("model_input", None)
+        if new_split:
+            override["split"] = new_split
+            if override["roles"] != ["benchmark_dataset"] or new_split == "train":
+                override["roles"] = [SPLITS[new_split]]
+        else:
+            override.pop("split", None)
+        settings = {}
+        if fields:
+            settings["fields"] = fields
+        if message_field or roles:
+            settings["messages"] = {"field": message_field, "roles": roles}
+        if settings:
+            override["model_input"] = settings
+        try:
+            parse_and_validate_config_dict({"artifacts": [override]})
+        except ConfigError as error:
+            self.message_box.showerror("Invalid dataset mapping", str(error), parent=self.window)
+            return
+        self.overrides[path] = override
+        self.refresh_inputs(path)
+
+    def start(self):
+        if self.root is None or self.process is not None or not self.paths:
+            return
+        rules = [self.rules[i].id for i in self.rule_list.curselection()]
+        if not rules:
+            self.status.set("Select at least one rule")
+            return
+        config = {**self.source_config, "artifacts": list(self.overrides.values())}
+        try:
+            parse_and_validate_config_dict(config)
+        except ConfigError as error:
+            self.message_box.showerror("Invalid scan configuration", str(error), parent=self.window)
+            return
+        self.clear_results()
+        self.cancelled = False
+        self.messages = SimpleQueue()
+        self.scratch = TemporaryDirectory(prefix="evalproof-desktop-")
+        folder = Path(self.scratch.name)
+        self.report_path = folder / "report.json"
+        config_path = folder / "config.yaml"
+        args = scan_arguments(self.root, self.files, rules, self.report_path, config_path)
+        try:
+            config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+            self.process = subprocess.Popen(
+                [sys.executable, "-B", "-m", "evalproof.desktop", "--worker", *args],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as error:
+            self.finish(None, str(error))
+            return
+        Thread(target=_stream_worker, args=(self.process, self.messages), daemon=True).start()
+        self.set_busy(True)
+        self.status.set("Starting scan")
+        self.last_log = ""
+        self.window.after(75, self.poll)
+
+    def set_busy(self, busy):
+        state = "disabled" if busy else "normal"
+        for button in (self.folder_button, self.files_button, self.run_button, self.mapping_button):
+            button.configure(state=state)
+        self.cancel_button.configure(state="normal" if busy else "disabled")
+
+    def poll(self):
+        while True:
+            try:
+                event, value = self.messages.get_nowait()
+            except Empty:
+                break
+            if event == "exit":
+                self.finish(value, self.last_log)
+                return
+            if event == "log":
+                self.last_log = value
+            elif not self.cancelled:
+                stage = value["stage"]
+                if stage == "index":
+                    self.progress.configure(maximum=max(1, value["total"]), value=value["completed"])
+                    self.status.set(f"Indexing files {value['completed']}/{value['total']}")
+                elif stage == "rules":
+                    self.status.set("Checking dataset rules")
+                else:
+                    self.status.set("Writing report")
+        self.window.after(75, self.poll)
+
+    def finish(self, code, message):
+        self.process = None
+        self.set_busy(False)
+        if self.cancelled:
+            self.status.set("Scan cancelled")
+        elif code in (0, 1) and self.report_path.is_file():
+            try:
+                self.report = json.loads(self.report_path.read_text(encoding="utf-8"))
+                self.show_report(code)
+            except (OSError, ValueError, KeyError, TypeError):
+                self.clear_results()
+                self.status.set("Could not read the scan report")
+        else:
+            self.status.set("Scan failed" if code is None else f"Scan failed (exit {code})")
+            if not self.closing:
+                self.message_box.showerror("Scan failed", message or "No scan report was produced.", parent=self.window)
+        if self.scratch is not None:
+            self.scratch.cleanup()
+            self.scratch = None
+        if self.closing:
+            self.window.destroy()
+
+    def cancel(self):
+        if self.process is not None:
+            self.cancelled = True
+            self.status.set("Cancelling scan")
+            if self.process.poll() is None:
+                self.process.terminate()
+            self.cancel_button.configure(state="disabled")
+
+    def close(self):
+        if self.process is None:
+            self.window.destroy()
+        else:
+            self.closing = True
+            self.cancel()
+
+    def clear_results(self):
+        self.report = None
+        self.finding_details.clear()
+        self.result_summary.set("No scan results")
+        self.finding_text.set("")
+        self.pair_table.delete(*self.pair_table.get_children())
+        self.finding_table.delete(*self.finding_table.get_children())
+        self.export_button.configure(state="disabled")
+        self.progress.configure(value=0)
+
+    def show_report(self, code):
+        report = self.report
+        coverage = report["scan"].get("rule_coverage", {})
+        incomplete = sum(item["status"] in {"partial", "error"} for item in coverage.values())
+        unindexed = sum(item["index_status"] != "indexed" for item in report["scan"]["artifacts"])
+        findings = report["summary"]["findings_total"]
+        self.result_summary.set(f"Findings {findings}  |  Diagnostics {len(report['diagnostics'])}  |  "
+                                f"Incomplete rules {incomplete}  |  Files {unindexed}")
+
+        for rule, item in coverage.items():
+            name = rule.split(".", 1)[-1].replace("_", " ")
+            for pair in item.get("pairs", ()):
+                source, target = pair["splits"]
+                population = pair["target"]
+                counts = ""
+                if pair["status"] != "not_applicable":
+                    total = population["total_rows"] if population["total_rows"] is not None else "unknown"
+                    counts = f"{pair['affected_target_rows']} / {population['comparable_rows']} / {total}"
+                state = pair.get("reason", pair["status"]).replace("_", " ")
+                self.pair_table.insert("", "end", values=(name, f"{source} -> {target}", counts, state))
+            if "pairs" not in item:
+                state = item.get("reason", item["status"]).replace("_", " ")
+                training = item.get("training")
+                counts = ""
+                if training is not None:
+                    total = training["total_rows"] if training["total_rows"] is not None else "unknown"
+                    counts = f"{item['affected_training_rows']} / {training['comparable_rows']} / {total}"
+                self.pair_table.insert("", "end", values=(name, "", counts, state))
+
+        for item in report["findings"][:1000]:
+            locations = [self.location(loc) for loc in item["locations"]]
+            row = self.finding_table.insert("", "end", values=(item["rule_id"], item["severity"], " | ".join(locations[:2])))
+            self.finding_details[row] = f"{item['message']}  {item['recommendation']}"
+        for item in report["diagnostics"][:100]:
+            row = self.finding_table.insert("", "end", values=(item["code"], item["severity"], self.location(item)))
+            self.finding_details[row] = item["message"]
+        self.export_button.configure(state="normal")
+        self.progress.configure(value=float(self.progress["maximum"]))
+        self.status.set("Complete - CI threshold reached" if code == 1 else "Complete")
+        self.tabs.select(self.results_tab)
+
+    @staticmethod
+    def location(item):
+        path = item.get("path", "")
+        row = item.get("row") or item.get("line")
+        return f"{path}:{row}" if row else path
+
+    def show_finding(self, _event=None):
+        selected = self.finding_table.selection()
+        self.finding_text.set(self.finding_details.get(selected[0], "") if selected else "")
+
+    def export(self):
+        if self.report is None:
+            return
+        target = self.file_dialog.asksaveasfilename(
+            parent=self.window, title="Export scan report", initialfile="evalproof_report.json",
+            defaultextension=".json", filetypes=[("JSON", "*.json")],
+        )
+        if not target:
+            return
+        path = Path(target).resolve()
+        if path in {(self.root / item).resolve() for item in self.paths}:
+            self.message_box.showerror("Choose a different location", "The selected path is a scan input.", parent=self.window)
+            return
+        try:
+            write_json_report(path, self.report)
+        except OSError as error:
+            self.message_box.showerror("Export failed", str(error), parent=self.window)
+            return
+        self.status.set("JSON report exported")
+
+
+def launch():
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox, ttk
+        window = tk.Tk()
+    except (ImportError, RuntimeError) as error:
+        print(f"Could not start the desktop app: {error}", file=sys.stderr)
+        return 4
+    except tk.TclError as error:
+        print(f"Could not start the desktop app: {error}", file=sys.stderr)
+        return 4
+    Desktop(window, tk, ttk, (filedialog, messagebox))
+    window.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--worker"]:
+        raise SystemExit(_worker(sys.argv[2:]))
+    raise SystemExit(launch())

@@ -344,7 +344,7 @@ class ProjectIndex:
             store_text=retain_row_data,
         )
 
-    def build(self, artifacts: List[Artifact]):
+    def build(self, artifacts: List[Artifact], on_artifact=None):
         """Index derived facts across all candidate artifacts."""
         self._similarity_candidates_cache.clear()
         self.eval_metadata.clear()
@@ -352,7 +352,7 @@ class ProjectIndex:
         self.encoding_issues.clear()
         self.provenance_sources.clear()
         self.dataset_cards.clear()
-        for art in artifacts:
+        for position, art in enumerate(artifacts, start=1):
             self.artifacts_by_path[art.path] = art
             for r in art.roles:
                 self.artifacts_by_role.setdefault(r, []).append(art)
@@ -375,10 +375,14 @@ class ProjectIndex:
                     )
                     self.diagnostics.append(diag)
                     art.diagnostics.append(diag)
+                    if on_artifact is not None:
+                        on_artifact({"stage": "index", "completed": position, "total": len(artifacts), "path": art.path})
                     continue
 
             # Process artifact content and fingerprints
             self._index_artifact_content(art)
+            if on_artifact is not None:
+                on_artifact({"stage": "index", "completed": position, "total": len(artifacts), "path": art.path})
 
         self._index_provenance_sources()
         self._index_dataset_cards()

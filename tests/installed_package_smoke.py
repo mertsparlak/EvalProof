@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 import evalproof
@@ -17,6 +19,7 @@ import evalproof
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--parquet", action="store_true")
+    parser.add_argument("--gui", action="store_true", help="Also exercise Tk and the desktop worker on a display.")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     assert not Path(evalproof.__file__).resolve().is_relative_to(repo)
@@ -30,8 +33,9 @@ def main():
         return result.stdout
     run(["--help"], 0)
     run(["profile", "--help"], 0)
+    run(["gui", "--help"], 0)
     listing = run(["rules"], 0)
-    ids = [line.split(" | ")[0][2:] for line in listing.splitlines() if line.startswith("- ")]
+    ids = re.findall(r"^\[\d+\] (\S+)$", listing, flags=re.MULTILINE)
     assert len(ids) == 32 and ids == sorted(set(ids))
     run(["rules", "--unknown"], 2)
     with tempfile.TemporaryDirectory(prefix="evalproof-wheel-smoke-") as directory:
@@ -86,7 +90,43 @@ def main():
         card_report = json.loads(card_output.read_text(encoding="utf-8"))
         assert not card_report["findings"] and not card_report["diagnostics"]
         assert "private" not in json.dumps(card_report)
+        if args.gui:
+            smoke_gui(root)
     print(f"Installed {expected} {'parquet' if args.parquet else 'base'} smoke passed outside checkout")
+
+
+def smoke_gui(root):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    from evalproof.desktop import Desktop
+
+    dataset = root / "desktop-input"
+    dataset.mkdir()
+    chosen = dataset / "train-t\u00fcrk[1].jsonl"
+    chosen.write_text('{"prompt":"selected fixture"}\n', encoding="utf-8")
+    (dataset / "train-t\u00fcrk1.jsonl").write_bytes(b"\xff")
+    window = tk.Tk()
+    window.withdraw()
+    try:
+        app = Desktop(window, tk, ttk, (filedialog, messagebox))
+        app.open_inputs(dataset, [str(chosen)])
+        app.start()
+        deadline = time.monotonic() + 30
+        while app.process is not None and time.monotonic() < deadline:
+            window.update()
+            time.sleep(0.02)
+        if app.process is not None:
+            app.cancel()
+            app.process.wait(timeout=5)
+            app.scratch.cleanup()
+            raise AssertionError("Timed out waiting for the installed desktop scanner.")
+        assert app.report["scan"]["artifacts"][0]["path"] == chosen.name
+        assert len(app.report["scan"]["artifacts"]) == 1
+        assert not app.report["diagnostics"]
+        print("Installed Tk desktop scan passed")
+    finally:
+        window.destroy()
 
 
 if __name__ == "__main__":

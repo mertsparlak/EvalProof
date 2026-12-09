@@ -47,6 +47,28 @@ Rule IDs are case-sensitive. Whitespace around comma-separated IDs is ignored an
 
 Tag, wildcard, prefix, and regular-expression rule selection are not supported.
 
+## Literal File Selection
+
+Repeat `--file` on `scan` to select files by literal name. Relative paths
+are relative to the scan root. Absolute paths and symlinks must resolve to
+regular files inside the root. The selected files replace discovery globs
+and are sorted and deduplicated. Artifact configuration is applied to the
+selected files. For supported formats and role assignment, see the
+[artifact contract](../01-concepts/artifact-model-and-interface.md).
+
+An unsupported selection or an out-of-root path exits with code `2`.
+An absent selected file exits with code `4`. Use `--file=NAME` for relative
+names starting with a hyphen.
+
+## Desktop Command
+
+`evalproof gui` opens the local Tk desktop app. Folder selection uses the
+normal discovery path. File selection uses literal file mode. The app runs
+the CLI scanner in a background process and renders its JSON report.
+Results from exit codes `0` and `1` are available for export. Cancelled or
+failed attempts have no exportable result. Export requires an explicit
+destination. The project files are left in place.
+
 ## Default Behavior
 
 Without `--json`, the CLI prints a human-readable terminal summary.

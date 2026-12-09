@@ -72,7 +72,7 @@ Farklılaşma hipotezi, dataset hazırlayan kişinin bir bulgudan kaynak satıra
 | 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Doğrulandı |
 | 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Doğrulandı |
 | 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Motor ve testler tamam. Ölçek ölçümleri sürüyor. |
-| 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Bekliyor |
+| 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Doğrulandı |
 
 Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest paketini çalıştır. Durumu ancak ölçülen kanıtla değiştir. Yerel commit'e yalnız o dilimin değişikliklerini al. Özel veri, geçici indeks ve tarama raporları repo dışında kalır. Başarı ölçütü, kullanıcının temiz, etkilenmiş ve kapsamı eksik bir split'i hem CLI hem arayüzde doğru ayırt edebilmesidir.
 
@@ -99,3 +99,9 @@ Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest
 - 17 mevcut doğruluk fixture'ında bulgular, diagnostics, özetler ve exit code'lar başlangıç koduyla birebir aynı. Yeni testler paketlenmiş imza eşliğini, farklı rollerin aday kapsamını ve yoğun grup atlamasının JSON'a yansımasını doğruluyor. Tam paket 483 geçti, 2 atlandı.
 - İlk 250.000 çeşitli satırlık cross-split koşusu 117,15 saniye ve 792,5 MiB tepe bellekle tamamlandı. İlk gerçek cross-split denemesi ise 916,8 MiB'de kaldı ve beş dakikalık benchmark sınırını aştı. Bu iki ölçüm sonraki Jaccard üst sınırı optimizasyonundan öncedir.
 - Eski tüm kayıt kuralı için 80 train ve 80 test kopyası 6.400 bulgu ve yaklaşık 7,5 MB JSON üretti. Bunun eşleşme gruplarına geçmesi eski finding sözleşmesini etkiler ve ayrı bir sözleşme değişikliği gerektirir.
+
+### Masaüstü doğrulaması
+
+- `evalproof gui` klasör veya literal dosya seçimi alır. Ortak CLI işlemi arka planda çalışır ve tamamlanan dosyaları gösterir. Sonuç, split etkisini, kapsamı ve ilk bulgu konumlarını gösterir.
+- Yerel Tk testinde klasör seçildi, split ve girdi eşlemeleri yapıldı, kural seçildi, exit 1 sonucu açıldı ve JSON dışa aktarıldı. Ardından bir tarama iptal edildi ve eski rapor yeni sonuç olarak gösterilmedi. Dar pencerede ilk bulgu satırının görünür olduğu doğrulandı.
+- Türkçe karakter ve köşeli parantez içeren tek dosya yolunda CLI ile arka plan süreci aynı raporu verdi. Kardeş dosya indekslenmedi. Temiz wheel, checkout dışında normal kurulumla CLI ve Tk taramasını tamamladı. Release ölçek testi açıkken 487 test geçti, 1 test atlandı.

@@ -37,6 +37,22 @@ python -m pip install -e .
 
 ## First Scan
 
+Run the local desktop preflight with `evalproof gui`. It uses the same
+scanner as the CLI. Choose a folder or one or more files, apply any split
+and input mappings, and select the rules to run. The results tab shows
+findings and coverage and can export the complete JSON report. The desktop
+entry point requires a Python installation with Tcl/Tk.
+
+To choose literal files from the CLI, use one `--file` per input:
+
+```shell
+evalproof scan ./data --file "train.jsonl" --file "test[1].jsonl" --json --output report.json
+```
+
+Use explicit split and input mappings to check repeated model inputs across
+splits, source group isolation, or conflicting single-label training targets.
+See [Explicit Dataset Inputs](docs/02-architecture/configuration-and-schema.md#explicit-dataset-inputs).
+
 ### Dataset Profile Contract
 
 ```powershell

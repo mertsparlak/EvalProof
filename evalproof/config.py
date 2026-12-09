@@ -647,12 +647,14 @@ def load_config(scan_root: str, explicit_config_path: Optional[str] = None) -> C
     return Config(config_path=None)
 
 
-def validate_schema_artifact_paths(scan_root: str, config: Config) -> None:
+def validate_schema_artifact_paths(scan_root: str, config: Config, selected_paths: Optional[Set[str]] = None) -> None:
     """Ensure explicit schema/provenance/profile contracts cannot be silently skipped."""
     from evalproof.discovery import is_pattern_matched
 
     root = Path(scan_root).resolve()
     for override in config.artifacts:
+        if selected_paths is not None and override.path not in selected_paths:
+            continue
         if override.schema is None and override.provenance is None and override.profile is None:
             continue
         label = "Schema" if override.schema is not None else "Provenance" if override.provenance is not None else "Profile"
@@ -663,11 +665,11 @@ def validate_schema_artifact_paths(scan_root: str, config: Config) -> None:
             )
         if not target.exists() or not target.is_file():
             raise ConfigError(f"{label} artifact path does not exist: '{override.path}'.")
-        if is_pattern_matched(override.path, config.exclude):
+        if selected_paths is None and is_pattern_matched(override.path, config.exclude):
             raise ConfigError(
                 f"{label} artifact path is excluded from discovery: '{override.path}'."
             )
-        if not is_pattern_matched(override.path, config.include):
+        if selected_paths is None and not is_pattern_matched(override.path, config.include):
             raise ConfigError(
                 f"{label} artifact path is not included in discovery: '{override.path}'."
             )

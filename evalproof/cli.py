@@ -18,7 +18,7 @@ from evalproof.config import (
     load_config,
     validate_schema_artifact_paths,
 )
-from evalproof.discovery import discover_files
+from evalproof.discovery import discover_files, select_files
 from evalproof.finding import Diagnostic, SEVERITY_RANK
 from evalproof.project_index import ProjectIndex
 from evalproof.profiling import collect_measurements
@@ -151,7 +151,7 @@ def has_failing_finding(findings, fail_on: str) -> bool:
     return False
 
 
-def run_scan(args: argparse.Namespace) -> int:
+def run_scan(args: argparse.Namespace, progress=None) -> int:
     started_at = datetime.now(timezone.utc).isoformat()
 
     scan_root_input = args.path if args.path else "."
@@ -162,10 +162,22 @@ def run_scan(args: argparse.Namespace) -> int:
         return 4
 
     scan_root = str(scan_root_path)
+    selected_paths = None
+    if getattr(args, "files", None):
+        try:
+            selected_paths = select_files(scan_root, args.files)
+        except ValueError as err:
+            print(f"Invalid CLI usage: {err}", file=sys.stderr)
+            return 2
+        except OSError as err:
+            print(f"Error: {err}", file=sys.stderr)
+            return 4
 
     try:
         cfg = load_config(scan_root, explicit_config_path=args.config)
-        validate_schema_artifact_paths(scan_root, cfg)
+        validate_schema_artifact_paths(scan_root, cfg, None if selected_paths is None else set(selected_paths))
+        if selected_paths is not None:
+            cfg.artifacts = [item for item in cfg.artifacts if item.path in selected_paths]
     except ConfigError as err:
         print(f"Configuration error: {err}", file=sys.stderr)
         return 3
@@ -190,7 +202,7 @@ def run_scan(args: argparse.Namespace) -> int:
     rule_mode = "selected" if selected_rule_ids is not None else "all"
 
     try:
-        candidate_paths = discover_files(scan_root, cfg)
+        candidate_paths = discover_files(scan_root, cfg) if selected_paths is None else selected_paths
     except FileNotFoundError as err:
         print(f"Error: {err}", file=sys.stderr)
         return 4
@@ -219,7 +231,11 @@ def run_scan(args: argparse.Namespace) -> int:
         } | SIMILARITY_RULES
         retain_row_data = not set(active_rule_ids).issubset(lightweight_rule_ids)
         project_idx = ProjectIndex(cfg, scan_root=scan_root, retain_row_data=retain_row_data)
-        project_idx.build(list(artifacts_map.values()))
+        if progress is None:
+            project_idx.build(list(artifacts_map.values()))
+        else:
+            progress({"stage": "index", "total": len(artifacts_map), "completed": 0})
+            project_idx.build(list(artifacts_map.values()), on_artifact=progress)
         collected_diagnostics.extend(project_idx.diagnostics)
     except Exception as err:
         print(f"Unexpected internal error building project index: {err}", file=sys.stderr)
@@ -228,6 +244,8 @@ def run_scan(args: argparse.Namespace) -> int:
     artifact_coverage = project_idx.get_artifact_coverage(active_rules)
 
     try:
+        if progress is not None:
+            progress({"stage": "rules"})
         ctx = ScanContext(
             scan_root=scan_root,
             config=cfg,
@@ -266,6 +284,8 @@ def run_scan(args: argparse.Namespace) -> int:
         output_path = str(Path(scan_root) / "evalproof_report.json")
 
     try:
+        if progress is not None:
+            progress({"stage": "report"})
         output_file_path = Path(output_path)
         if not output_file_path.is_absolute():
             output_file_path = Path.cwd() / output_file_path
@@ -357,7 +377,7 @@ def run_profile(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(sys_args: Optional[List[str]] = None) -> int:
+def main(sys_args: Optional[List[str]] = None, *, progress=None) -> int:
     if sys_args is None:
         sys_args = sys.argv[1:]
 
@@ -384,6 +404,9 @@ def main(sys_args: Optional[List[str]] = None) -> int:
     scan_parser.add_argument("--fail-on", type=str, help="Override configured failing severity.")
     scan_parser.add_argument("--no-color", action="store_true", help="Disable terminal colors.")
     scan_parser.add_argument("--rules", type=str, help="Run only the selected comma-separated rule ids.")
+    scan_parser.add_argument("--file", dest="files", action="append",
+                             help="Scan a literal file under the root. Repeat to choose multiple files.")
+    subparsers.add_parser("gui", help="Open the local desktop scanner")
 
     try:
         parsed_args = parser.parse_args(sys_args)
@@ -393,9 +416,12 @@ def main(sys_args: Optional[List[str]] = None) -> int:
     if parsed_args.command == "rules":
         print(render_rules_listing())
         return 0
+    if parsed_args.command == "gui":
+        from evalproof.desktop import launch
+        return launch()
 
     if parsed_args.command not in {"scan", "profile"}:
-        print("Invalid command. Available commands: scan, rules, profile", file=sys.stderr)
+        print("Invalid command. Available commands: scan, rules, profile, gui", file=sys.stderr)
         return 2
 
     if parsed_args.output and not parsed_args.json:
@@ -407,7 +433,9 @@ def main(sys_args: Optional[List[str]] = None) -> int:
         return 2
 
     try:
-        return run_profile(parsed_args) if parsed_args.command == "profile" else run_scan(parsed_args)
+        if parsed_args.command == "profile":
+            return run_profile(parsed_args)
+        return run_scan(parsed_args) if progress is None else run_scan(parsed_args, progress=progress)
     except FileNotFoundError as err:
         print(f"File not found: {err}", file=sys.stderr)
         return 4
