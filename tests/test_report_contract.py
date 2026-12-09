@@ -31,7 +31,7 @@ def test_json_report_matches_public_contract(tmp_path):
     assert set(report) == {"schema_version", "tool", "scan", "summary", "findings", "diagnostics"}
     assert report["schema_version"] == "1.0"
     assert report["tool"] == {"name": "evalproof", "version": "1.1.0"}
-    assert set(report["scan"]) == {"root", "started_at", "completed_at", "config_path", "rules", "artifacts"}
+    assert set(report["scan"]) == {"root", "started_at", "completed_at", "config_path", "rules", "artifacts", "rule_coverage"}
     assert report["scan"]["rules"]["mode"] == "all"
     assert report["scan"]["rules"]["ids"]
     assert report["scan"]["rules"]["ids"] == sorted(report["scan"]["rules"]["ids"])

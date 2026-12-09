@@ -877,6 +877,21 @@ Unreadable, remote, absent and unspecified source types abstain. This verifies
 local traceability, not whether source bytes produced the dataset or whether a
 license permits use. High findings can fail default CI; medium metadata advice does not.
 
+### `contamination.split_input_overlap`
+
+Compare explicitly mapped inputs between train and validation, train and test,
+and validation and test. The target is the holdout to the right of each pair.
+Hash the ordered scalar fields and selected chat role/content pairs as a
+canonical structure. Preserve the full string, including case, punctuation and
+whitespace. Put only the selected fields in the identity. Blank, missing and
+unsupported values are excluded from comparison and counted in coverage.
+
+Emit one high-severity confirmed finding per input hash and split pair, with
+source and target row counts, bounded deterministic sample locations, and the
+input hash. The asserted fact is equality of the configured projection. Dataset
+preparation can change the representation later, so the configuration must
+describe that representation to support a model-level interpretation.
+
 ## Design Decisions
 
 - The rule set is intentionally focused on evaluation trust.

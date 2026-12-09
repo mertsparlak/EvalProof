@@ -69,7 +69,7 @@ Farklılaşma hipotezi, dataset hazırlayan kişinin bir bulgudan kaynak satıra
 | Sıra | İş | Tamamlanma kanıtı | Durum |
 | --- | --- | --- | --- |
 | 0 | Çalışma ağacını ve başlangıç ölçümlerini doğrula | Mevcut test sonucu, eski/yeni diff ayrımı, küçük oracle ve benchmark kaydı | Doğrulandı |
-| 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Bekliyor |
+| 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Doğrulandı |
 | 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Bekliyor |
 | 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Bekliyor |
 | 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Bekliyor |
@@ -82,3 +82,8 @@ Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest
 - Windows, Python 3.14.3, 12 mantıksal işlemci, 15,7 GiB fiziksel RAM. [Benchmark](../tests/dataset_trust_benchmark.py) seed 42 ile temiz süreçlerde çalışır. Başlangıç oracle'ında Jaccard >= 0.85 için precision 2/2 ve recall 2/2 ölçüldü. Bu küçük fixture yoğun bucket için bir recall garantisi vermez.
 - Mevcut çalışma kopyasında 100.000 çeşitli satırla ilk tek koşu exact-only 1,14 s / 68,3 MiB ve cross-split near 47,12 s / 1.425,3 MiB ölçüldü. Yoğun 1.000 satırlık smoke exact 0,25 s / 23,8 MiB, cross 0,74 s / 37,8 MiB, train 0,66 s / 34,4 MiB. Tam matris ve tekrarlar C'nin ölçüm kaydına aittir.
 - Başlangıç test sonucu 471 geçti, 2 atlandı. Byte sınır testleri eklendikten sonra 473 geçti, 2 atlandı. Eski gerçek dataset ZIP arşivinde bulundu. Üç split doğrulamalar için geçici dizine çıkarıldı.
+
+### Girdi eşleşmesi doğrulaması
+
+- `contamination.split_input_overlap` yalnız açık split ve girdi eşlemesine göre çalışır. Tam test sonucu 476 geçti, 2 atlandı. Sentetik örnekte farklı ID'ler altında 40 train eşleşmesi tek bir test satırını etkiledi. Değişen politika, mesaj sırası ve girinti ayrı girdiler olarak kaldı.
+- Yerel arşivde `messages` içindeki `system` ve `user` alanları seçildi. 255.837 satırın tamamı karşılaştırılabildi. Sonuç train–validation 0/24.208, train–test 0/23.898, validation–test 0/23.898. 43,91 saniye ve sıfır diagnostic. Bu oranlar seçili alanlar için geçerli. Eğitimdeki dönüştürme kodunun aynı girdiyi kullandığı ayrıca doğrulanmadı.

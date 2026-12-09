@@ -225,6 +225,25 @@ Excluding profile started_at/completed_at, identical inputs/configuration and
 calculation methods must produce identical reports. The scan envelope remains
 unchanged, without report_type or measurements additions.
 
+## Rule Execution Coverage
+
+`scan.rule_coverage` is an object keyed by rule ID. An empty object means no
+rule reported additional execution coverage. Existing `scan.artifacts` describes
+index coverage and role matching. Role matching alone cannot show applicability.
+A recoverable rule exception records `error`. Selected similarity rules record
+`not_applicable` with reason `similarity_disabled` when configured off.
+
+For explicit split input overlap, each directional pair shows both populations
+and the status `applied`, `partial`, or `not_applicable`. A missing split has a
+null population. Each observed population provides the artifact paths,
+`observed_rows`, `total_rows`, `comparable_rows`, and an `excluded` count by
+reason. Observed rows include rejected rows. The total is null for unindexed
+or truncated artifacts. The exact overlap ratio divides unique affected target
+rows by comparable target rows. It is null when the pair cannot be evaluated.
+`affected_target_rows` at the rule level counts each target row once across
+pairs. `model_inputs` lists the applied selection per artifact path. Findings
+contain no raw input values.
+
 ## Design Decisions
 
 - JSON is the required MVP machine-readable report format.

@@ -17,6 +17,7 @@ class ScanContext:
     artifacts: Dict[str, Artifact]
     project_index: ProjectIndex
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    rule_coverage: Dict[str, Any] = field(default_factory=dict)
 
 
 class Rule(ABC):
@@ -129,6 +130,7 @@ def execute_rules(
                     f.fingerprint = f.compute_fingerprint()
                 findings.append(f)
         except Exception as err:
+            ctx.rule_coverage[rule.id] = {"status": "error"}
             diag = Diagnostic(
                 severity=DiagnosticSeverity.ERROR.value,
                 code=DiagnosticCode.RULE_RECOVERABLE_ERROR.value,

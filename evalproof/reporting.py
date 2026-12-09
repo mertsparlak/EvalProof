@@ -51,6 +51,7 @@ def generate_json_report(
     rule_mode: str = "all",
     active_rule_ids: Optional[List[str]] = None,
     artifact_coverage: Optional[List[Dict[str, Any]]] = None,
+    rule_coverage: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate machine-readable JSON report structure matching json-report.md v1.0."""
     sorted_findings = sort_findings_deterministically(findings)
@@ -82,6 +83,7 @@ def generate_json_report(
                 "ids": sorted(active_rule_ids or []),
             },
             "artifacts": artifact_coverage or [],
+            "rule_coverage": dict(sorted((rule_coverage or {}).items())),
         },
         "summary": {
             "artifacts_scanned": artifacts_scanned,
@@ -147,6 +149,7 @@ def render_terminal_summary(
     rule_mode: str = "all",
     active_rule_ids: Optional[List[str]] = None,
     artifact_coverage: Optional[List[Dict[str, Any]]] = None,
+    rule_coverage: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render human-readable terminal summary for local and CI usage."""
     sorted_findings = sort_findings_deterministically(findings)
@@ -182,6 +185,22 @@ def render_terminal_summary(
         f"Coverage: indexed={indexed} partial={partial} skipped={skipped} role_conflicts={role_conflicts}"
     )
 
+    for rule, details in sorted((rule_coverage or {}).items()):
+        result = details["status"]
+        if details.get("reason"):
+            result += f" ({details['reason']})"
+        lines.append(f"{rule}: {result}")
+        for pair in details.get("pairs", []):
+            source, target = pair["splits"]
+            if pair["status"] == "not_applicable":
+                lines.append(f"  {source} -> {target}: {pair['reason']}")
+                continue
+            population = pair["target"]
+            total = population["total_rows"] if population["total_rows"] is not None else "unknown"
+            lines.append(
+                f"  {source} -> {target}: {pair['affected_target_rows']} affected / "
+                f"{population['comparable_rows']} comparable / {total} total"
+            )
     if output_json_path:
         lines.append(f"JSON report: {output_json_path}")
 

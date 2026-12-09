@@ -66,6 +66,12 @@ DATASET_SCHEMA_ROLES: Set[str] = {
     "benchmark_dataset",
 }
 
+DATASET_SPLIT_ROLES = {
+    "train": {"training_dataset"},
+    "validation": {"evaluation_dataset", "benchmark_dataset"},
+    "test": {"evaluation_dataset", "benchmark_dataset"},
+}
+
 SCHEMA_FORMAT_EXTENSIONS: Set[str] = {
     ".parquet",
     ".json",
@@ -129,12 +135,25 @@ class ArtifactProfileSettings:
 
 
 @dataclass
+class ModelInput:
+    fields: tuple[str, ...]
+    message_field: Optional[str] = None
+    message_roles: tuple[str, ...] = ()
+
+    @property
+    def shape(self) -> tuple:
+        return len(self.fields), self.message_roles
+
+
+@dataclass
 class ArtifactOverride:
     path: str
     roles: List[str]
     schema: Optional[ArtifactSchemaContract] = None
     provenance: Optional[ArtifactProvenanceContract] = None
     profile: Optional[ArtifactProfileSettings] = None
+    split: Optional[str] = None
+    model_input: Optional[ModelInput] = None
 
 
 @dataclass
@@ -331,6 +350,30 @@ def _parse_artifact_provenance(data: Any, path: str, roles: List[str]) -> Artifa
     )
 
 
+def _parse_model_input(data: Any) -> ModelInput:
+    if not isinstance(data, dict) or not data or set(data) - {"fields", "messages"}:
+        raise ConfigError("model_input must contain fields, messages, or both.")
+
+    def names(values, label):
+        if (not isinstance(values, list) or not values
+                or any(not isinstance(value, str) or not value or value != value.strip() for value in values)
+                or len(values) != len(set(values))):
+            raise ConfigError(f"model_input {label} must contain unique, nonblank strings.")
+        return tuple(values)
+
+    fields = names(data["fields"], "fields") if "fields" in data else ()
+    if "messages" not in data:
+        return ModelInput(fields)
+    messages = data["messages"]
+    if not isinstance(messages, dict) or set(messages) != {"field", "roles"}:
+        raise ConfigError("model_input messages must specify field and roles.")
+    field_name, = names([messages["field"]], "messages.field")
+    roles = tuple(sorted(names(messages["roles"], "messages.roles")))
+    if field_name in fields:
+        raise ConfigError("model_input messages.field cannot also be a scalar input field.")
+    return ModelInput(fields, field_name, roles)
+
+
 def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None) -> Config:
     if data is None:
         return Config(config_path=config_path)
@@ -370,7 +413,7 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(item, dict) or "path" not in item or "roles" not in item:
                 raise ConfigError(f"Artifact entry at index {idx} must be an object with 'path' and 'roles'.")
             for key in item:
-                if key not in {"path", "roles", "schema", "provenance", "profile"}:
+                if key not in {"path", "roles", "schema", "provenance", "profile", "split", "model_input"}:
                     raise ConfigError(f"Invalid key in artifact entry at index {idx}: '{key}'.")
             path_val = item["path"]
             roles_val = item["roles"]
@@ -394,7 +437,27 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
                 schema = _parse_artifact_schema(item["schema"], posix_path, roles_val, idx)
             provenance = _parse_artifact_provenance(item["provenance"], posix_path, roles_val) if "provenance" in item else None
             profile = _parse_artifact_profile(item["profile"], posix_path, roles_val) if "profile" in item else None
-            cfg.artifacts.append(ArtifactOverride(path=posix_path, roles=roles_val, schema=schema, provenance=provenance, profile=profile))
+            split = item.get("split")
+            if "split" in item and (
+                not isinstance(split, str) or split not in DATASET_SPLIT_ROLES
+                or not roles_val or not set(roles_val).issubset(DATASET_SPLIT_ROLES[split])
+                or Path(posix_path).suffix.lower() not in SCHEMA_FORMAT_EXTENSIONS
+            ):
+                raise ConfigError("Artifact split must be train, validation, or test with compatible structured dataset roles.")
+            model_input = None
+            if "model_input" in item:
+                if split is None:
+                    raise ConfigError("Artifact model_input requires an explicit split.")
+                model_input = _parse_model_input(item["model_input"])
+                if model_input.message_field is not None and Path(posix_path).suffix.lower() == ".csv":
+                    raise ConfigError("CSV model_input supports scalar text fields only.")
+            cfg.artifacts.append(ArtifactOverride(
+                path=posix_path, roles=roles_val, schema=schema, provenance=provenance,
+                profile=profile, split=split, model_input=model_input,
+            ))
+        input_shapes = {item.model_input.shape for item in cfg.artifacts if item.model_input is not None}
+        if len(input_shapes) > 1:
+            raise ConfigError("model_input must use the same number of ordered fields and the same message roles across artifacts.")
 
     # 4. rules
     if "rules" in data:

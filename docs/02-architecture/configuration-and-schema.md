@@ -290,6 +290,40 @@ roles/formats and invalid values are configuration errors (3), including in scan
 Raw category exposure is restricted to the named field; there is no global opt-in.
 Measurement definitions belong to [Project Index](project-index.md#dataset-measurement-calculations).
 
+## Explicit Dataset Inputs
+
+A structured dataset artifact may set `split` to `train`, `validation`, or
+`test`. Use the training role for train and an evaluation or benchmark role
+for holdout splits. Shards share the same split value.
+
+`model_input` requires an explicit split and declares the fields the comparison
+will observe. It supports ordered, case-sensitive top-level string `fields`,
+`messages` with a top-level `field` and case-sensitive selected `roles`, or
+both. CSV supports scalar fields only. The comparison uses field position as
+the logical slot, so files can use different physical names. All mappings in a
+scan must agree on the number of scalar slots and the set of selected roles.
+For chat records, message order and role are part of the input. Selected chat
+content must be a string. Check that the projection matches training
+preprocessing before interpreting its result as model-input overlap.
+
+```yaml
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      messages:
+        field: messages
+        roles: [system, user]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      messages:
+        field: messages
+        roles: [system, user]
+```
+
 ## Design Decisions
 
 - Configuration is optional to preserve zero-setup scanning.

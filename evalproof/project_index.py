@@ -2,6 +2,7 @@
 
 import csv
 import codecs
+from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -23,6 +24,7 @@ from evalproof.artifact import Artifact
 from evalproof.parquet import iter_parquet_rows, OptionalDependencyMissing, UnsupportedParquetSchema, ParquetReadError
 from evalproof.config import Config, ConfigError, resolve_provenance_source
 from evalproof.dataset_card import read_dataset_card
+from evalproof.dataset_input import input_identity
 from evalproof.finding import Diagnostic, DiagnosticSeverity, DiagnosticCode, canonical_json_dumps
 from evalproof.similarity import SimilarityCandidate, SimilarityIndex, extract_target_similarity_text
 
@@ -311,6 +313,9 @@ class ProjectIndex:
         self.artifacts_by_path: Dict[str, Artifact] = {}
         self.artifacts_by_role: Dict[str, List[Artifact]] = {}
         self.rows_by_artifact: Dict[str, List[RowRecord]] = {}
+        self.input_selections = {a.path: a.model_input for a in config.artifacts if a.model_input is not None}
+        self.input_hashes: Dict[str, List[Tuple[int, str]]] = {}
+        self.input_exclusions: Dict[str, Counter] = {}
         self.record_hashes: Dict[str, List[Tuple[str, int]]] = {}  # hash -> [(path, row_num)]
         self.answer_records: List[AnswerRecord] = []
         self.artifact_fingerprints: Dict[str, str] = {}
@@ -683,6 +688,7 @@ class ProjectIndex:
                     normalized_rows.update(canonical_json_dumps(normalize_row_data(parsed)).encode("utf-8"))
                     first_row = False
                     self._index_row_for_similarity(art, idx, parsed, r_hash)
+                    self._index_model_input(art.path, idx, parsed)
                     if self.retain_row_data:
                         self._check_answer_extraction(art, idx, parsed)
                         self._extract_metric_records_from_source(art, parsed, f"rows[{idx}]")
@@ -717,6 +723,7 @@ class ProjectIndex:
                 rows.append(RowRecord(art.path, row_num, parsed, row_hash))
                 self.record_hashes.setdefault(row_hash, []).append((art.path, row_num))
                 self._index_row_for_similarity(art, row_num, parsed, row_hash)
+                self._index_model_input(art.path, row_num, parsed)
                 self._check_answer_extraction(art, row_num, parsed)
                 self._extract_metric_records_from_source(art, parsed, f"rows[{row_num}]")
         except (OptionalDependencyMissing, UnsupportedParquetSchema, ParquetReadError) as error:
@@ -793,6 +800,7 @@ class ProjectIndex:
 
             # Index into Similarity Engine
             self._index_row_for_similarity(art, idx, parsed, r_hash)
+            self._index_model_input(art.path, idx, parsed)
 
             # Check answer extraction
             self._check_answer_extraction(art, idx, parsed)
@@ -869,6 +877,8 @@ class ProjectIndex:
 
             # Index into Similarity Engine
             self._index_row_for_similarity(art, row_idx, parsed_obj, r_hash)
+            if art.path in self.input_selections:
+                self._index_model_input(art.path, row_idx, dict(zip(clean_header, row)))
 
             # Check answer extraction
             self._check_answer_extraction(art, row_idx, parsed_obj)
@@ -983,10 +993,21 @@ class ProjectIndex:
                 valid_rows.append(rec)
                 self.record_hashes.setdefault(r_hash, []).append((art.path, idx))
                 self._index_row_for_similarity(art, idx, item, r_hash)
+                self._index_model_input(art.path, idx, item)
                 self._check_answer_extraction(art, idx, item)
                 self._extract_metric_records_from_source(art, item, f"{rows_field_key}[{idx}]")
 
             self.rows_by_artifact[art.path] = valid_rows
+
+    def _index_model_input(self, path: str, row_num: int, row_data: Any):
+        selection = self.input_selections.get(path)
+        if selection is None:
+            return
+        digest, excluded = input_identity(row_data, selection)
+        if excluded is not None:
+            self.input_exclusions.setdefault(path, Counter())[excluded] += 1
+        else:
+            self.input_hashes.setdefault(path, []).append((row_num, digest))
 
     def _index_row_for_similarity(self, art: Artifact, row_num: int, row_data: Any, r_hash: str):
         """Index dataset row text into Similarity Engine for near-duplicate checks."""

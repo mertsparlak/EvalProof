@@ -1,0 +1,11 @@
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      fields: [text]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      fields: [prompt]

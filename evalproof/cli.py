@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import textwrap
 import sys
+import tempfile
 from typing import List, Optional
 
 from evalproof.artifact import create_artifact_from_file
@@ -34,6 +35,7 @@ import evalproof.rules  # Ensures built-in MVP rules are registered
 
 RULE_CONFIDENCE = {
     "contamination.train_eval_overlap": "confirmed",
+    "contamination.split_input_overlap": "confirmed",
     "contamination.train_eval_near_duplicate": "likely",
     "contamination.duplicate_eval_sample": "confirmed",
     "contamination.duplicate_eval_near_duplicate": "likely",
@@ -63,6 +65,26 @@ RULE_CONFIDENCE = {
     "rag.duplicate_chunk_in_corpus": "confirmed",
     "rag.empty_referenced_document": "confirmed",
 }
+
+SIMILARITY_RULES = {
+    "contamination.train_eval_near_duplicate",
+    "contamination.duplicate_train_near_duplicate",
+    "contamination.duplicate_eval_near_duplicate",
+}
+
+
+def write_json_report(path: Path, report: dict) -> None:
+    """Publish a report only after serialization and writing both succeed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(report, stream, indent=2, ensure_ascii=False)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def rule_fails_default_ci(rule_id: str, severity: str) -> bool:
@@ -161,6 +183,8 @@ def run_scan(args: argparse.Namespace) -> int:
         print(f"Invalid CLI usage: {err}", file=sys.stderr)
         return 2
     active_rule_ids = [rule.id for rule in active_rules]
+    if SIMILARITY_RULES.isdisjoint(active_rule_ids):
+        cfg.similarity.enabled = False
     rule_mode = "selected" if selected_rule_ids is not None else "all"
 
     try:
@@ -183,12 +207,12 @@ def run_scan(args: argparse.Namespace) -> int:
 
     try:
         lightweight_rule_ids = {
+            "contamination.split_input_overlap",
             "contamination.train_eval_overlap",
-            "contamination.train_eval_near_duplicate",
             "contamination.duplicate_train_sample",
-            "contamination.duplicate_train_near_duplicate",
+            "contamination.duplicate_eval_sample",
             "dataset.invalid_text_encoding",
-        }
+        } | SIMILARITY_RULES
         retain_row_data = not set(active_rule_ids).issubset(lightweight_rule_ids)
         project_idx = ProjectIndex(cfg, scan_root=scan_root, retain_row_data=retain_row_data)
         project_idx.build(list(artifacts_map.values()))
@@ -208,6 +232,9 @@ def run_scan(args: argparse.Namespace) -> int:
             diagnostics=collected_diagnostics,
         )
         findings, diagnostics = execute_rules(ctx, selected_rule_ids=selected_rule_ids)
+        if not cfg.similarity.enabled:
+            for rule_id in SIMILARITY_RULES.intersection(active_rule_ids):
+                ctx.rule_coverage.setdefault(rule_id, {"status": "not_applicable", "reason": "similarity_disabled"})
     except Exception as err:
         print(f"Unexpected internal error executing rules: {err}", file=sys.stderr)
         return 6
@@ -227,6 +254,7 @@ def run_scan(args: argparse.Namespace) -> int:
         rule_mode=rule_mode,
         active_rule_ids=active_rule_ids,
         artifact_coverage=artifact_coverage,
+        rule_coverage=ctx.rule_coverage,
     )
 
     output_path = args.output
@@ -237,9 +265,7 @@ def run_scan(args: argparse.Namespace) -> int:
         output_file_path = Path(output_path)
         if not output_file_path.is_absolute():
             output_file_path = Path.cwd() / output_file_path
-        output_file_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_file_path, "w", encoding="utf-8") as f:
-            json.dump(json_report_dict, f, indent=2, ensure_ascii=False)
+        write_json_report(output_file_path, json_report_dict)
     except Exception as err:
         print(f"Error writing output to '{output_path}': {err}", file=sys.stderr)
         return 5
@@ -262,6 +288,7 @@ def run_scan(args: argparse.Namespace) -> int:
             rule_mode=rule_mode,
             active_rule_ids=active_rule_ids,
             artifact_coverage=artifact_coverage,
+            rule_coverage=ctx.rule_coverage,
         )
         print(summary_text)
 
