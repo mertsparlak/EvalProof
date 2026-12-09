@@ -190,6 +190,11 @@ def render_terminal_summary(
         if details.get("reason"):
             result += f" ({details['reason']})"
         lines.append(f"{rule}: {result}")
+        if details.get("skipped_buckets"):
+            skipped = sum(bucket["bucket_count"] for bucket in details["skipped_buckets"])
+            lines.append(f"  {skipped} dense candidate bucket(s) skipped. See JSON for sizes.")
+        if details.get("incomplete_artifacts"):
+            lines.append(f"  {len(details['incomplete_artifacts'])} artifact(s) had incomplete similarity input.")
         for pair in details.get("pairs", []):
             source, target = pair["splits"]
             if pair["status"] == "not_applicable":

@@ -1,6 +1,7 @@
 """Rule Engine framework, ScanContext, Rule interface, Registry, and execution."""
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Any
 
@@ -8,6 +9,7 @@ from evalproof.artifact import Artifact
 from evalproof.config import Config
 from evalproof.finding import Finding, Diagnostic, DiagnosticSeverity, DiagnosticCode, Severity
 from evalproof.project_index import ProjectIndex
+from evalproof.similarity import PairCoverage
 
 
 @dataclass
@@ -18,6 +20,39 @@ class ScanContext:
     project_index: ProjectIndex
     diagnostics: List[Diagnostic] = field(default_factory=list)
     rule_coverage: Dict[str, Any] = field(default_factory=dict)
+
+    def iter_near_duplicates(self, rule_id, source_roles, target_roles):
+        index = self.project_index.similarity_index
+        counts = Counter(item["metadata"]["path"] for item in index.items.values())
+        artifacts = self.project_index.get_artifact_coverage([])
+        source = [a["path"] for a in artifacts if not source_roles.isdisjoint(a["roles"])]
+        target = [a["path"] for a in artifacts if not target_roles.isdisjoint(a["roles"])]
+        facts = {
+            "source_artifacts": source, "target_artifacts": target,
+            "indexed_rows": {path: counts[path] for path in sorted(set(source + target))},
+            "threshold": self.config.similarity.threshold, "method": "minhash_lsh_exact_jaccard",
+        }
+        self.rule_coverage[rule_id] = facts
+        if not sum(counts[p] for p in source) or not sum(counts[p] for p in target):
+            facts.update(status="not_applicable", reason="no_comparable_rows")
+            return
+        if source_roles != target_roles and len(set(source + target)) < 2:
+            facts.update(status="not_applicable", reason="missing_distinct_split")
+            return
+        if source_roles == target_roles and sum(counts[p] for p in source) < 2:
+            facts.update(status="not_applicable", reason="fewer_than_two_rows")
+            return
+        coverage = PairCoverage()
+        yield from index.iter_pairs(self.config.similarity.threshold, coverage, source_roles, target_roles, exclude_exact=True)
+        incomplete = [a["path"] for a in artifacts if a["path"] in facts["indexed_rows"]
+                      and (a["index_status"] != "indexed" or (a["rows_indexed"] or 0) != counts[a["path"]])]
+        facts.update(
+            status="partial" if incomplete or coverage.skipped_bucket_sizes else "applied",
+            incomplete_artifacts=incomplete, candidate_pairs=coverage.candidate_pairs,
+            max_bucket_size=coverage.max_bucket_size,
+            skipped_buckets=[{"members": size, "bucket_count": count}
+                             for size, count in sorted(coverage.skipped_bucket_sizes.items())],
+        )
 
 
 class Rule(ABC):

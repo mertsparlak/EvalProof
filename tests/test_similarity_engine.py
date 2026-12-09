@@ -179,3 +179,64 @@ print(json.dumps({'signature': compute_minhash_signature(extract_shingles(text))
         )
         outputs.append(result.stdout)
     assert len(set(outputs)) == 1
+
+
+def test_scoped_pair_stream_reports_only_relevant_dense_buckets():
+    from evalproof.similarity import PairCoverage
+
+    index = SimilarityIndex()
+    for i in range(101):
+        index.add_item(f"training-{i}", "Repeated training template.", {"roles": ["training_dataset"]})
+    index.add_item("test", "This evaluation sample is unrelated.", {"roles": ["evaluation_dataset"]})
+    cross = PairCoverage()
+    list(index.iter_pairs(coverage=cross, source_roles={"training_dataset"}, target_roles={"evaluation_dataset"}))
+    assert not cross.skipped_bucket_sizes
+    within = PairCoverage()
+    list(index.iter_pairs(coverage=within, source_roles={"training_dataset"}, target_roles={"training_dataset"}))
+    assert within.skipped_bucket_sizes == {101: 16}
+
+
+def test_scoped_pair_stream_matches_global_small_workload():
+    from evalproof.similarity import PairCoverage
+
+    index = SimilarityIndex()
+    left = "A sufficiently long prompt to find near duplicates with stable words, variant A"
+    right = "A sufficiently long prompt to find near duplicates with stable words, variant B"
+    for item, text, role in (
+        ("z", left, "training_dataset"), ("a", right, "evaluation_dataset"),
+        ("x", right, "training_dataset"), ("b", left, "evaluation_dataset"),
+    ):
+        index.add_item(item, text, {"roles": [role]})
+    reference = {
+        (match.source_id, match.target_id, match.jaccard_similarity)
+        for match in index.find_all_pairs()
+        if match.metadata["source_metadata"]["roles"] != match.metadata["target_metadata"]["roles"]
+    }
+    coverage = PairCoverage()
+    scoped = {
+        (match.source_id, match.target_id, match.jaccard_similarity)
+        for match in index.iter_pairs(coverage=coverage, source_roles={"training_dataset"}, target_roles={"evaluation_dataset"})
+    }
+    assert scoped == reference
+    assert len(scoped) == 4
+
+
+def test_packed_signature_is_identical_to_unoptimized_minhash():
+    import struct
+
+    index = SimilarityIndex(num_hashes=65, bands=16)
+    for text in ("some choice of plaintext", "Repeated tokens tokens", "A\u011f\u00e7b", ""):
+        normalized = normalize_similarity_text(text)
+        expected = compute_minhash_signature(extract_shingles(text), num_hashes=65)
+        signature, count = index._make_signature(normalized)
+        assert signature == struct.pack("<65I", *expected)
+        assert count == len(extract_shingles(text))
+
+
+def test_replacing_an_item_removes_old_bucket_memberships():
+    index = SimilarityIndex()
+    index.add_item("one", "A completely unrelated string")
+    index.add_item("other", "A fresh replacement")
+    index.add_item("one", "A fresh replacement")
+    assert [(candidate.source_id, candidate.target_id) for candidate in index.find_all_pairs()] == [("one", "other")]
+    assert not index.query_item("A completely unrelated string")

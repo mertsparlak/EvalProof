@@ -249,6 +249,18 @@ configured group paths under `group_fields`. Training label inconsistency
 uses one `training` population with the same population keys and an
 `affected_training_rows` count.
 
+Near-duplicate coverage records the role-scoped `source_artifacts` and
+`target_artifacts`, row counts admitted to the similarity index by path, the
+similarity `threshold` and `method`. `candidate_pairs` counts distinct
+role-eligible pairs found in admitted buckets before filtering. The
+`skipped_buckets` histogram counts eligible skipped buckets by membership
+size. An over-limit bucket can share candidate pairs with other buckets, so
+these counts cannot be converted into a number of missed pairs.
+`incomplete_artifacts` names files with partial or skipped indexing or rows
+missing from the similarity index. Either kind of omission marks a rule
+`partial`. Even with status `applied`, MinHash candidate retrieval is
+approximate. Exact Jaccard is computed for candidate pairs that enter scoring.
+
 ## Design Decisions
 
 - JSON is the required MVP machine-readable report format.

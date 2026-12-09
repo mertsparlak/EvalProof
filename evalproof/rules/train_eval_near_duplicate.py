@@ -4,9 +4,13 @@ from typing import Any, Dict, List, Set, Tuple
 
 from evalproof.finding import Confidence, Finding, Location, Severity
 from evalproof.rule_engine import Rule, ScanContext
-from evalproof.rules._evidence import cap_evidence_items
+from evalproof.rules._evidence import add_bounded_sample
 
 RULE_ID = "contamination.train_eval_near_duplicate"
+
+
+def _sample_key(item):
+    return item["path"], item["row"], -item["similarity_score"]
 
 
 class TrainEvalNearDuplicateRule(Rule):
@@ -39,9 +43,9 @@ class TrainEvalNearDuplicateRule(Rule):
             return []
 
         threshold = ctx.config.similarity.threshold
-        candidates = ctx.project_index.get_similarity_candidates(threshold=threshold)
         train_roles = {"training_dataset"}
         eval_roles = {"evaluation_dataset", "benchmark_dataset"}
+        candidates = ctx.iter_near_duplicates(self.id, train_roles, eval_roles)
         eval_groups: Dict[Tuple[str, int], Dict[str, Any]] = {}
 
         for cand in candidates:
@@ -82,28 +86,25 @@ class TrainEvalNearDuplicateRule(Rule):
             eval_key = (eval_path, eval_row)
             group = eval_groups.setdefault(
                 eval_key,
-                {"eval_path": eval_path, "eval_row": eval_row, "matches": {}, "max_similarity_score": sim_score},
+                {"matches": [], "count": 0, "max_similarity_score": sim_score},
             )
-            train_key = (train_path, train_row)
-            group["matches"][train_key] = {
+            group["count"] += 1
+            add_bounded_sample(group["matches"], {
                 "path": train_path,
                 "row": train_row,
                 "similarity_score": sim_score,
                 "configured_threshold": threshold,
-            }
+            }, _sample_key)
             group["max_similarity_score"] = max(group["max_similarity_score"], sim_score)
 
         findings: List[Finding] = []
         for eval_path, eval_row in sorted(eval_groups):
             group = eval_groups[(eval_path, eval_row)]
-            all_matches = sorted(
-                group["matches"].values(),
-                key=lambda item: (item["path"], item["row"], -item["similarity_score"]),
-            )
-            matched_train, evidence_truncated = cap_evidence_items(all_matches)
-            first_train = all_matches[0]
+            matched_train = group["matches"]
+            first_train = matched_train[0]
             sim_score = group["max_similarity_score"]
-            match_count = len(all_matches)
+            match_count = group["count"]
+            evidence_truncated = match_count > len(matched_train)
             loc_target = Location(role="target", path=eval_path, row=eval_row)
             loc_source = Location(role="source", path=first_train["path"], row=first_train["row"])
             if match_count == 1:

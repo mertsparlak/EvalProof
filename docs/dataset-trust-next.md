@@ -71,7 +71,7 @@ Farklılaşma hipotezi, dataset hazırlayan kişinin bir bulgudan kaynak satıra
 | 0 | Çalışma ağacını ve başlangıç ölçümlerini doğrula | Mevcut test sonucu, eski/yeni diff ayrımı, küçük oracle ve benchmark kaydı | Doğrulandı |
 | 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Doğrulandı |
 | 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Doğrulandı |
-| 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Bekliyor |
+| 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Motor ve testler tamam. Ölçek ölçümleri sürüyor. |
 | 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Bekliyor |
 
 Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest paketini çalıştır. Durumu ancak ölçülen kanıtla değiştir. Yerel commit'e yalnız o dilimin değişikliklerini al. Özel veri, geçici indeks ve tarama raporları repo dışında kalır. Başarı ölçütü, kullanıcının temiz, etkilenmiş ve kapsamı eksik bir split'i hem CLI hem arayüzde doğru ayırt edebilmesidir.
@@ -92,3 +92,10 @@ Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest
 
 - 32 yerleşik kuralın kanıt matrisi dahil 478 test geçti, 2 atlandı. Farklı metinle aynı gruba bağlı satırlar split'ler arasında yakalandı. Aynı girdi ve politika için çelişkili sınıf etiketleri bulundu. Farklı politikalar, çoklu hedefler ve sözlük dışı hedefler aynı çelişkiye katılmadı.
 - Gerçek arşivde `metadata.split_group_id` tüm 255.837 satırda karşılaştırıldı ve üç split çiftinde de ortak grup çıkmadı. Eğitimde `metadata.canonical_action` sözlüğü olarak `ALLOW` ve `BLOCK` seçildi. 207.731 train satırının tamamı kapsandı ve aynı `system + user` girdisinde etiket çelişkisi çıkmadı. İki kontrol birlikte 45,55 saniye sürdü ve diagnostic üretmedi. Grup sonucu bu alanın tanımladığı grup kimliğine bağlıdır.
+
+### Near-duplicate motoru doğrulaması
+
+- İmzalar kompakt byte dizileri olarak saklanıyor. Adaylar tek satır için toplanıp tekilleştiriliyor. Rule'lar rol kapsamını belirtiyor ve yalnız sınırlı sayıda örnek kanıtı bellekte tutuyor. Shingle sayıları, Jaccard eşiğine ulaşması imkansız çiftleri belirliyor.
+- 17 mevcut doğruluk fixture'ında bulgular, diagnostics, özetler ve exit code'lar başlangıç koduyla birebir aynı. Yeni testler paketlenmiş imza eşliğini, farklı rollerin aday kapsamını ve yoğun grup atlamasının JSON'a yansımasını doğruluyor. Tam paket 483 geçti, 2 atlandı.
+- İlk 250.000 çeşitli satırlık cross-split koşusu 117,15 saniye ve 792,5 MiB tepe bellekle tamamlandı. İlk gerçek cross-split denemesi ise 916,8 MiB'de kaldı ve beş dakikalık benchmark sınırını aştı. Bu iki ölçüm sonraki Jaccard üst sınırı optimizasyonundan öncedir.
+- Eski tüm kayıt kuralı için 80 train ve 80 test kopyası 6.400 bulgu ve yaklaşık 7,5 MB JSON üretti. Bunun eşleşme gruplarına geçmesi eski finding sözleşmesini etkiler ve ayrı bir sözleşme değişikliği gerektirir.
