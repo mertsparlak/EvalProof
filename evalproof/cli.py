@@ -182,7 +182,15 @@ def run_scan(args: argparse.Namespace) -> int:
             collected_diagnostics.extend(artifact.diagnostics)
 
     try:
-        project_idx = ProjectIndex(cfg, scan_root=scan_root)
+        lightweight_rule_ids = {
+            "contamination.train_eval_overlap",
+            "contamination.train_eval_near_duplicate",
+            "contamination.duplicate_train_sample",
+            "contamination.duplicate_train_near_duplicate",
+            "dataset.invalid_text_encoding",
+        }
+        retain_row_data = not set(active_rule_ids).issubset(lightweight_rule_ids)
+        project_idx = ProjectIndex(cfg, scan_root=scan_root, retain_row_data=retain_row_data)
         project_idx.build(list(artifacts_map.values()))
         collected_diagnostics.extend(project_idx.diagnostics)
     except Exception as err:

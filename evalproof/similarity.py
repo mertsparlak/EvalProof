@@ -163,6 +163,7 @@ class SimilarityIndex:
         bands: int = 16,
         threshold: float = 0.85,
         seed: int = 42,
+        store_text: bool = True,
     ):
         self.shingle_size = shingle_size
         self.num_hashes = num_hashes
@@ -170,6 +171,7 @@ class SimilarityIndex:
         self.rows_per_band = max(1, num_hashes // bands)
         self.threshold = threshold
         self.seed = seed
+        self.store_text = store_text
 
         self.hash_params = _generate_hash_parameters(num_hashes, seed)
 
@@ -187,7 +189,7 @@ class SimilarityIndex:
 
         self.items[item_id] = {
             "id": item_id,
-            "text": text,
+            "text": text if self.store_text else "",
             "shingles": shingles,
             "signature": sig,
             "metadata": metadata or {},

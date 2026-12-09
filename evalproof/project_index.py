@@ -1,6 +1,7 @@
 """Project Index for derived, deterministic cross-artifact facts and indexing."""
 
 import csv
+import codecs
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -303,9 +304,10 @@ def extract_target_values(row_data: Any, aliases: List[str]) -> Optional[Tuple[s
 
 
 class ProjectIndex:
-    def __init__(self, config: Config, scan_root: Optional[str] = None):
+    def __init__(self, config: Config, scan_root: Optional[str] = None, retain_row_data: bool = True):
         self.config = config
         self.scan_root = scan_root
+        self.retain_row_data = retain_row_data
         self.artifacts_by_path: Dict[str, Artifact] = {}
         self.artifacts_by_role: Dict[str, List[Artifact]] = {}
         self.rows_by_artifact: Dict[str, List[RowRecord]] = {}
@@ -328,6 +330,7 @@ class ProjectIndex:
             num_hashes=sim_cfg.num_hashes,
             bands=sim_cfg.bands,
             threshold=sim_cfg.threshold,
+            store_text=retain_row_data,
         )
 
     def build(self, artifacts: List[Artifact]):
@@ -522,6 +525,9 @@ class ProjectIndex:
             self._index_parquet(art)
             return
         dataset_roles = {"training_dataset", "evaluation_dataset", "benchmark_dataset"}
+        if art.format == "jsonl" and art.roles.intersection(dataset_roles) and "configuration" not in art.roles:
+            self._index_jsonl_streaming(art)
+            return
         if art.roles.intersection(dataset_roles) and "configuration" not in art.roles:
             text, issue = art.read_validated_dataset_text()
             if issue is not None:
@@ -556,6 +562,135 @@ class ProjectIndex:
             self._index_yaml(art, text)
         elif art.format == "toml":
             self._index_toml(art, text)
+
+    def _audit_streaming_dataset_bytes(self, art: Artifact) -> Optional[Dict[str, Any]]:
+        """Validate bytes in bounded chunks while preserving encoding evidence."""
+        digest = hashlib.sha256()
+        byte_count = 0
+        nul_count = 0
+        nul_offsets: List[int] = []
+        invalid_range = None
+        decoder = codecs.getincrementaldecoder("utf-8")("strict")
+        try:
+            with open(art.full_disk_path, "rb") as handle:
+                while True:
+                    chunk = handle.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    chunk_start = byte_count
+                    byte_count += len(chunk)
+                    if nul_count < 20:
+                        start = 0
+                        while True:
+                            offset = chunk.find(b"\x00", start)
+                            if offset < 0:
+                                break
+                            nul_count += 1
+                            if len(nul_offsets) < 20:
+                                nul_offsets.append(chunk_start + offset)
+                            start = offset + 1
+                    else:
+                        nul_count += chunk.count(b"\x00")
+                    if invalid_range is None:
+                        pending = len(decoder.getstate()[0])
+                        try:
+                            decoder.decode(chunk, final=False)
+                        except UnicodeDecodeError as error:
+                            invalid_range = {
+                                "offset": chunk_start - pending + error.start,
+                                "length": error.end - error.start,
+                            }
+            if invalid_range is None:
+                pending = len(decoder.getstate()[0])
+                try:
+                    decoder.decode(b"", final=True)
+                except UnicodeDecodeError as error:
+                    invalid_range = {"offset": byte_count - pending + error.start, "length": error.end - error.start}
+        except OSError:
+            raise
+        if invalid_range is None and nul_count == 0:
+            return None
+        return {
+            "artifact_path": art.path,
+            "byte_hash": "sha256:" + digest.hexdigest(),
+            "byte_count": byte_count,
+            "invalid_utf8_range": invalid_range,
+            "nul_byte_count": nul_count,
+            "sample_nul_offsets": nul_offsets,
+            "nul_offsets_truncated": nul_count > len(nul_offsets),
+        }
+
+    def _index_jsonl_streaming(self, art: Artifact):
+        """Index large JSONL datasets without materializing the file or raw rows."""
+        issue = self._audit_streaming_dataset_bytes(art)
+        if issue is not None:
+            self.encoding_issues[art.path] = issue
+            diag = Diagnostic(
+                severity=DiagnosticSeverity.WARNING.value,
+                code=DiagnosticCode.ARTIFACT_INVALID_TEXT_ENCODING.value,
+                message="Dataset contains invalid UTF-8 or NUL bytes; text indexing skipped.",
+                path=art.path, details=issue,
+            )
+            self.diagnostics.append(diag)
+            art.diagnostics.append(diag)
+            return
+        valid_rows: List[RowRecord] = []
+        normalized_rows = hashlib.sha256()
+        row_count = 0
+        limit_reported = False
+        first_row = True
+        try:
+            with open(art.full_disk_path, "r", encoding="utf-8-sig", errors="strict", newline="") as handle:
+                for idx, line in enumerate(handle, start=1):
+                    if "\x00" in line:
+                        raise ValueError("NUL byte")
+                    s_line = line.strip()
+                    if not s_line:
+                        continue
+                    try:
+                        parsed = json.loads(s_line)
+                    except Exception as err:
+                        diag = Diagnostic(
+                            severity=DiagnosticSeverity.WARNING.value,
+                            code=DiagnosticCode.ARTIFACT_ROW_PARSE_FAILED.value,
+                            message=f"Failed to parse row {idx} as JSONL.",
+                            path=art.path, row=idx,
+                            details={"format": "jsonl", "error": type(err).__name__},
+                        )
+                        self.diagnostics.append(diag)
+                        art.diagnostics.append(diag)
+                        continue
+                    if row_count >= self.config.limits.max_rows_per_artifact:
+                        if not limit_reported:
+                            limit_reported = True
+                            diag = Diagnostic(
+                                severity=DiagnosticSeverity.WARNING.value,
+                                code=DiagnosticCode.ARTIFACT_ROW_LIMIT_REACHED.value,
+                                message=f"Row count reached configured limit of {self.config.limits.max_rows_per_artifact}.",
+                                path=art.path, row=idx,
+                                details={"limit_name": "limits.max_rows_per_artifact", "configured_limit": self.config.limits.max_rows_per_artifact},
+                            )
+                            self.diagnostics.append(diag)
+                            art.diagnostics.append(diag)
+                        break
+                    r_hash = compute_row_hash(parsed)
+                    row_data = parsed if self.retain_row_data else None
+                    valid_rows.append(RowRecord(art.path, idx, row_data, r_hash))
+                    self.record_hashes.setdefault(r_hash, []).append((art.path, idx))
+                    if not first_row:
+                        normalized_rows.update(b"\n")
+                    normalized_rows.update(canonical_json_dumps(normalize_row_data(parsed)).encode("utf-8"))
+                    first_row = False
+                    self._index_row_for_similarity(art, idx, parsed, r_hash)
+                    if self.retain_row_data:
+                        self._check_answer_extraction(art, idx, parsed)
+                        self._extract_metric_records_from_source(art, parsed, f"rows[{idx}]")
+                    row_count += 1
+        except (UnicodeDecodeError, ValueError):
+            raise OSError(f"Could not safely index dataset '{art.path}' after byte validation.") from None
+        self.rows_by_artifact[art.path] = valid_rows
+        self.artifact_fingerprints[art.path] = "sha256:" + normalized_rows.hexdigest()
 
     def _index_parquet(self, art: Artifact):
         rows = []
