@@ -30,6 +30,8 @@ FINDING_KEYS = {
 
 
 REQUIRED_EVIDENCE_KEYS = {
+    "contamination.split_group_overlap": {"splits", "group_hash", "source_match_count", "affected_target_rows"},
+    "dataset.training_label_inconsistency": {"input_hash", "affected_training_rows", "conflicting_target_count", "label_groups"},
     "contamination.split_input_overlap": {"splits", "input_hash", "source_match_count", "affected_target_rows", "sample_source_rows", "sample_target_rows"},
     "provenance.required_metadata_missing": {"artifact_path", "contract_fingerprint", "missing_fields", "missing_count"},
     "provenance.manifest_fingerprint_mismatch": {"artifact_path", "contract_fingerprint", "declared_fingerprint", "observed_fingerprint"},
@@ -100,7 +102,7 @@ def test_accuracy_manifest_covers_every_registered_rule():
     manifest_ids = set(manifest["rules"])
 
     assert manifest_ids == registered_ids
-    assert len(manifest_ids) == 30
+    assert len(manifest_ids) == 32
     for rule_id, contract in manifest["rules"].items():
         assert {"positive", "negative", "abstention"} <= contract.keys(), rule_id
         assert contract["negative"] != contract["abstention"], rule_id

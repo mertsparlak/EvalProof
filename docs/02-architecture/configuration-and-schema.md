@@ -324,6 +324,16 @@ artifacts:
         roles: [system, user]
 ```
 
+An explicit split can also declare `group_field`. A string selects a top-level
+key. A list of strings traverses nested objects, such as
+`[metadata, split_group_id]`. All split files should map the same kind of
+provenance group. Choose the unit of independence for the evaluation.
+
+For a single-label training task, use `training_target` with a `field` path
+of the same form and a list of at least two distinct permitted string
+`values`. This requires a train split and a model input. Training shards
+share a label vocabulary. Values are case-sensitive and compared as stored.
+
 ## Design Decisions
 
 - Configuration is optional to preserve zero-setup scanning.

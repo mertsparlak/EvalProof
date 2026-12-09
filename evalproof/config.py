@@ -146,6 +146,12 @@ class ModelInput:
 
 
 @dataclass
+class TrainingTarget:
+    field: tuple[str, ...]
+    values: frozenset[str]
+
+
+@dataclass
 class ArtifactOverride:
     path: str
     roles: List[str]
@@ -154,6 +160,8 @@ class ArtifactOverride:
     profile: Optional[ArtifactProfileSettings] = None
     split: Optional[str] = None
     model_input: Optional[ModelInput] = None
+    group_field: Optional[tuple[str, ...]] = None
+    training_target: Optional[TrainingTarget] = None
 
 
 @dataclass
@@ -374,6 +382,15 @@ def _parse_model_input(data: Any) -> ModelInput:
     return ModelInput(fields, field_name, roles)
 
 
+def _field_path(value: Any) -> tuple[str, ...]:
+    parts = [value] if isinstance(value, str) else value
+    if not isinstance(parts, list) or not parts or any(
+        not isinstance(part, str) or not part or part.strip() != part for part in parts
+    ):
+        raise ConfigError("Expected a field name or a nonempty list of field path components.")
+    return tuple(parts)
+
+
 def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None) -> Config:
     if data is None:
         return Config(config_path=config_path)
@@ -413,7 +430,8 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(item, dict) or "path" not in item or "roles" not in item:
                 raise ConfigError(f"Artifact entry at index {idx} must be an object with 'path' and 'roles'.")
             for key in item:
-                if key not in {"path", "roles", "schema", "provenance", "profile", "split", "model_input"}:
+                if key not in {"path", "roles", "schema", "provenance", "profile", "split",
+                               "model_input", "group_field", "training_target"}:
                     raise ConfigError(f"Invalid key in artifact entry at index {idx}: '{key}'.")
             path_val = item["path"]
             roles_val = item["roles"]
@@ -451,13 +469,35 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
                 model_input = _parse_model_input(item["model_input"])
                 if model_input.message_field is not None and Path(posix_path).suffix.lower() == ".csv":
                     raise ConfigError("CSV model_input supports scalar text fields only.")
+            group_field = None
+            if "group_field" in item:
+                if split is None:
+                    raise ConfigError("Artifact group_field requires an explicit split.")
+                group_field = _field_path(item["group_field"])
+            training_target = None
+            if "training_target" in item:
+                target = item["training_target"]
+                if split != "train" or model_input is None:
+                    raise ConfigError("training_target requires a train split and model_input.")
+                if not isinstance(target, dict) or set(target) != {"field", "values"}:
+                    raise ConfigError("training_target requires field and values.")
+                values = target["values"]
+                if (not isinstance(values, list) or len(values) < 2
+                        or any(not isinstance(value, str) or not value.strip() for value in values)
+                        or len(set(values)) != len(values)):
+                    raise ConfigError("training_target values must contain at least two unique nonblank strings.")
+                training_target = TrainingTarget(_field_path(target["field"]), frozenset(values))
             cfg.artifacts.append(ArtifactOverride(
                 path=posix_path, roles=roles_val, schema=schema, provenance=provenance,
-                profile=profile, split=split, model_input=model_input,
+                profile=profile, split=split, model_input=model_input, group_field=group_field,
+                training_target=training_target,
             ))
         input_shapes = {item.model_input.shape for item in cfg.artifacts if item.model_input is not None}
         if len(input_shapes) > 1:
             raise ConfigError("model_input must use the same number of ordered fields and the same message roles across artifacts.")
+        vocabularies = {item.training_target.values for item in cfg.artifacts if item.training_target is not None}
+        if len(vocabularies) > 1:
+            raise ConfigError("Training shards must use a shared training_target label vocabulary.")
 
     # 4. rules
     if "rules" in data:

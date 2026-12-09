@@ -70,7 +70,7 @@ Farklılaşma hipotezi, dataset hazırlayan kişinin bir bulgudan kaynak satıra
 | --- | --- | --- | --- |
 | 0 | Çalışma ağacını ve başlangıç ölçümlerini doğrula | Mevcut test sonucu, eski/yeni diff ayrımı, küçük oracle ve benchmark kaydı | Doğrulandı |
 | 1 | A: girdi kimliği, split etkisi ve kapsam | Sentetik altın fixture, gerçek veri üzerinde alan tanımı ve paydalı rapor | Doğrulandı |
-| 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Bekliyor |
+| 2 | B: açık grup izolasyonu ve eğitim etiketi tutarlılığı | Her biri için pozitif, negatif ve çekimser örnek, kalibrasyon sonucu | Doğrulandı |
 | 3 | C: near-duplicate ölçeklendirmesi | Önce/sonra süre, tepe RAM, disk, kalite ölçümleri ve tam yerel tarama | Bekliyor |
 | 4 | D: yerel dosya/klasör arayüzü | Kurulu pakette uçtan uca kullanım, CLI eşliği, iptal ve tek dosya testi | Bekliyor |
 
@@ -87,3 +87,8 @@ Her dilimde ilgili mevcut sözleşmeyi güncelle, odaklı testleri ve tam pytest
 
 - `contamination.split_input_overlap` yalnız açık split ve girdi eşlemesine göre çalışır. Tam test sonucu 476 geçti, 2 atlandı. Sentetik örnekte farklı ID'ler altında 40 train eşleşmesi tek bir test satırını etkiledi. Değişen politika, mesaj sırası ve girinti ayrı girdiler olarak kaldı.
 - Yerel arşivde `messages` içindeki `system` ve `user` alanları seçildi. 255.837 satırın tamamı karşılaştırılabildi. Sonuç train–validation 0/24.208, train–test 0/23.898, validation–test 0/23.898. 43,91 saniye ve sıfır diagnostic. Bu oranlar seçili alanlar için geçerli. Eğitimdeki dönüştürme kodunun aynı girdiyi kullandığı ayrıca doğrulanmadı.
+
+### Kaynak grubu ve etiket doğrulaması
+
+- 32 yerleşik kuralın kanıt matrisi dahil 478 test geçti, 2 atlandı. Farklı metinle aynı gruba bağlı satırlar split'ler arasında yakalandı. Aynı girdi ve politika için çelişkili sınıf etiketleri bulundu. Farklı politikalar, çoklu hedefler ve sözlük dışı hedefler aynı çelişkiye katılmadı.
+- Gerçek arşivde `metadata.split_group_id` tüm 255.837 satırda karşılaştırıldı ve üç split çiftinde de ortak grup çıkmadı. Eğitimde `metadata.canonical_action` sözlüğü olarak `ALLOW` ve `BLOCK` seçildi. 207.731 train satırının tamamı kapsandı ve aynı `system + user` girdisinde etiket çelişkisi çıkmadı. İki kontrol birlikte 45,55 saniye sürdü ve diagnostic üretmedi. Grup sonucu bu alanın tanımladığı grup kimliğine bağlıdır.

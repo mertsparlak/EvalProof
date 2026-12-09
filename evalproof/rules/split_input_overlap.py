@@ -53,19 +53,13 @@ def comparable_splits(ctx, hashes, exclusions, configured):
     return populations, groups
 
 
-class SplitInputOverlapRule(Rule):
-    id = "contamination.split_input_overlap"
-    title = "Configured input appears in multiple dataset splits"
+class SplitOverlapRule(Rule):
     default_severity = "high"
-    description = "Compares explicitly selected input fields across train, validation, and test splits."
     artifact_roles = sorted(DATASET_SCHEMA_ROLES)
     tags = ["contamination", "split_leakage"]
 
-    def evaluate(self, ctx):
-        index = ctx.project_index
-        populations, groups = comparable_splits(
-            ctx, index.input_hashes, index.input_exclusions, lambda artifact: artifact.model_input is not None,
-        )
+    def compare(self, ctx, hashes, exclusions, selections):
+        populations, groups = comparable_splits(ctx, hashes, exclusions, lambda artifact: artifact.path in selections)
         findings, affected, pairs = [], set(), []
         for source_split, target_split in SPLIT_PAIRS:
             source = populations.get(source_split)
@@ -99,36 +93,62 @@ class SplitInputOverlapRule(Rule):
             status = "partial"
         ctx.rule_coverage[self.id] = {
             "status": status, "pairs": pairs, "affected_target_rows": len(affected),
-            "model_inputs": {
-                artifact.path: self._selection(artifact.model_input)
-                for artifact in sorted(ctx.config.artifacts, key=lambda artifact: artifact.path)
-                if artifact.model_input is not None
-            },
+            self.selection_key: selections,
         }
         return findings
-
-    @staticmethod
-    def _selection(model_input):
-        result = {"fields": list(model_input.fields)}
-        if model_input.message_field is not None:
-            result["messages"] = {"field": model_input.message_field, "roles": list(model_input.message_roles)}
-        return result
 
     def _finding(self, splits, digest, source, target):
         sample_source, source_truncated = cap_evidence_items(source)
         sample_target, target_truncated = cap_evidence_items(target)
         return Finding(
             rule_id=self.id, severity=self.default_severity, confidence="confirmed", title=self.title,
-            message=f"Identical configured input affects {len(target)} {splits[1]} row(s) and appears in {len(source)} {splits[0]} row(s).",
-            impact="Repeated model inputs can overstate performance on an independent split.",
-            recommendation="Verify the configured input matches training preprocessing and assign repeated inputs to one split.",
+            message=f"Shared {self.subject} affects {len(target)} {splits[1]} row(s) and appears in {len(source)} {splits[0]} row(s).",
+            impact=self.impact,
+            recommendation=self.recommendation,
             locations=[Location(role="source", path=source[0][0], row=source[0][1]),
                        Location(role="target", path=target[0][0], row=target[0][1])],
             evidence={
-                "splits": splits, "input_hash": digest,
+                "splits": splits, self.hash_key: digest,
                 "source_match_count": len(source), "affected_target_rows": len(target),
                 "sample_source_rows": [{"path": path, "row": row} for path, row in sample_source],
                 "sample_target_rows": [{"path": path, "row": row} for path, row in sample_target],
                 "evidence_truncated": source_truncated or target_truncated,
             },
         )
+
+
+class SplitInputOverlapRule(SplitOverlapRule):
+    id = "contamination.split_input_overlap"
+    title = "Configured input appears in multiple dataset splits"
+    description = "Compares explicitly selected input fields across train, validation, and test splits."
+    subject = "configured input"
+    impact = "Repeated model inputs can overstate performance on an independent split."
+    recommendation = "Verify the configured input matches training preprocessing and assign repeated inputs to one split."
+    hash_key = "input_hash"
+    selection_key = "model_inputs"
+
+    def evaluate(self, ctx):
+        index = ctx.project_index
+        selections = {}
+        for path, model_input in sorted(index.input_selections.items()):
+            selection = {"fields": list(model_input.fields)}
+            if model_input.message_field is not None:
+                selection["messages"] = {"field": model_input.message_field, "roles": list(model_input.message_roles)}
+            selections[path] = selection
+        return self.compare(ctx, index.input_hashes, index.input_exclusions, selections)
+
+
+class SplitGroupOverlapRule(SplitOverlapRule):
+    id = "contamination.split_group_overlap"
+    title = "Declared source group crosses dataset splits"
+    description = "Checks whether different splits contain the same explicitly configured source group."
+    subject = "source group"
+    impact = "Related records across splits can overstate performance on independent sources."
+    recommendation = "Assign each source group to one split and rerun the evaluation."
+    hash_key = "group_hash"
+    selection_key = "group_fields"
+
+    def evaluate(self, ctx):
+        index = ctx.project_index
+        selections = {path: list(field) for path, field in sorted(index.group_fields.items())}
+        return self.compare(ctx, index.group_hashes, index.group_exclusions, selections)

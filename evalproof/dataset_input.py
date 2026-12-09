@@ -6,6 +6,19 @@ from evalproof.config import ModelInput
 from evalproof.finding import canonical_json_dumps
 
 
+def hash_value(value) -> str:
+    data = canonical_json_dumps(value)
+    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def value_at(row, path):
+    for field in path:
+        if not isinstance(row, dict):
+            return None
+        row = row.get(field)
+    return row
+
+
 def input_identity(row, selection: ModelInput) -> tuple[str | None, str | None]:
     if not isinstance(row, dict):
         return None, "unsupported"
@@ -45,5 +58,4 @@ def input_identity(row, selection: ModelInput) -> tuple[str | None, str | None]:
         if not messages:
             return None, "blank"
 
-    data = canonical_json_dumps([text_fields, messages])
-    return "sha256:" + hashlib.sha256(data.encode("utf-8")).hexdigest(), None
+    return hash_value([text_fields, messages]), None

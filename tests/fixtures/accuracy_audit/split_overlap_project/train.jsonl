@@ -1,1 +1,2 @@
-{"text":"Compute two plus three.","sample_id":"train-1"}
+{"text":"Compute two plus three.","sample_id":"train-1","source":"story-1","label":"ALLOW"}
+{"text":"Compute two plus three.","sample_id":"train-2","source":"story-2","label":"BLOCK"}

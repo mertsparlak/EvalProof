@@ -36,6 +36,8 @@ import evalproof.rules  # Ensures built-in MVP rules are registered
 RULE_CONFIDENCE = {
     "contamination.train_eval_overlap": "confirmed",
     "contamination.split_input_overlap": "confirmed",
+    "contamination.split_group_overlap": "confirmed",
+    "dataset.training_label_inconsistency": "confirmed",
     "contamination.train_eval_near_duplicate": "likely",
     "contamination.duplicate_eval_sample": "confirmed",
     "contamination.duplicate_eval_near_duplicate": "likely",
@@ -208,6 +210,8 @@ def run_scan(args: argparse.Namespace) -> int:
     try:
         lightweight_rule_ids = {
             "contamination.split_input_overlap",
+            "contamination.split_group_overlap",
+            "dataset.training_label_inconsistency",
             "contamination.train_eval_overlap",
             "contamination.duplicate_train_sample",
             "contamination.duplicate_eval_sample",

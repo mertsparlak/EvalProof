@@ -32,7 +32,7 @@ def main():
     run(["profile", "--help"], 0)
     listing = run(["rules"], 0)
     ids = [line.split(" | ")[0][2:] for line in listing.splitlines() if line.startswith("- ")]
-    assert len(ids) == 30 and ids == sorted(set(ids))
+    assert len(ids) == 32 and ids == sorted(set(ids))
     run(["rules", "--unknown"], 2)
     with tempfile.TemporaryDirectory(prefix="evalproof-wheel-smoke-") as directory:
         root = Path(directory)

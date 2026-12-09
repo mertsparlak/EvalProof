@@ -45,6 +45,16 @@ cases:
     path: generation_seeded_project
 
 rules:
+  contamination.split_group_overlap:
+    confidence: confirmed
+    positive: split_overlap
+    negative: qualified_clean
+    abstention: no_artifacts
+  dataset.training_label_inconsistency:
+    confidence: confirmed
+    positive: split_overlap
+    negative: qualified_clean
+    abstention: no_artifacts
   contamination.split_input_overlap:
     confidence: confirmed
     positive: split_overlap

@@ -244,6 +244,11 @@ rows by comparable target rows. It is null when the pair cannot be evaluated.
 pairs. `model_inputs` lists the applied selection per artifact path. Findings
 contain no raw input values.
 
+Declared group overlap uses the same pair and population keys and lists the
+configured group paths under `group_fields`. Training label inconsistency
+uses one `training` population with the same population keys and an
+`affected_training_rows` count.
+
 ## Design Decisions
 
 - JSON is the required MVP machine-readable report format.

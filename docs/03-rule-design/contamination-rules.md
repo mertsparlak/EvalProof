@@ -892,6 +892,24 @@ input hash. The asserted fact is equality of the configured projection. Dataset
 preparation can change the representation later, so the configuration must
 describe that representation to support a model-level interpretation.
 
+### `contamination.split_group_overlap`
+
+Compare explicitly declared source group IDs across the same pairs used by
+split input overlap. A nonblank string or an integer is an eligible group.
+String identity preserves case and whitespace. Values of different types are
+distinct. Report one high confirmed finding per affected pair and group, with
+bounded row locations, source and target counts and a canonical group hash.
+Repeat occurrences restricted to a single split are allowed.
+
+### `dataset.training_label_inconsistency`
+
+Compare training rows with a configured input and one exact label from the
+declared vocabulary. Missing, non-string and out-of-vocabulary targets are
+counted in coverage. For each input associated with multiple labels, report
+one high confirmed finding with distinct-label and affected-row counts,
+hashed labels and bounded row locations. Review the annotations against the
+intended policy before choosing a label.
+
 ## Design Decisions
 
 - The rule set is intentionally focused on evaluation trust.
