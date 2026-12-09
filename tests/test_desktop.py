@@ -129,6 +129,8 @@ def test_tk_workflow_selects_maps_runs_exports_and_cancels(tmp_path):
         assert app.report["findings"][0]["rule_id"] == RULE
         first = app.finding_table.get_children()[0]
         assert app.finding_table.bbox(first), "The first finding must be visible at the minimum window size."
+        first_pair = app.pair_table.get_children()[0]
+        assert app.pair_table.item(first_pair)["values"][1:3] == ["train -> test", "1 / 1 / 1"]
         app.export()
         assert json.loads(output.read_text(encoding="utf-8")) == app.report
 

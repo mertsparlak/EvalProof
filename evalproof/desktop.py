@@ -100,7 +100,7 @@ class Desktop:
         style.configure(".", background=background, foreground=foreground, font=("Segoe UI", 10))
         style.configure("Heading.TLabel", font=("Segoe UI", 22, "bold"), foreground=foreground)
         style.configure("Status.TLabel", font=("Segoe UI", 10, "bold"), foreground=accent)
-        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", rowheight=27)
+        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", rowheight=24)
         style.configure("Treeview.Heading", background="#e3ebe7", relief="flat", padding=(6, 6))
         style.configure("Accent.TButton", background=accent, foreground="#ffffff", padding=(13, 6))
         style.map("Accent.TButton", background=[("disabled", "#aabbb2"), ("active", "#0e4c36")])
@@ -475,11 +475,12 @@ class Desktop:
         unindexed = sum(item["index_status"] != "indexed" for item in report["scan"]["artifacts"])
         findings = report["summary"]["findings_total"]
         self.result_summary.set(f"Findings {findings}  |  Diagnostics {len(report['diagnostics'])}  |  "
-                                f"Incomplete rules {incomplete}  |  Files {unindexed}")
+                                f"Incomplete: {incomplete} rules / {unindexed} files")
 
         for rule, item in coverage.items():
             name = rule.split(".", 1)[-1].replace("_", " ")
-            for pair in item.get("pairs", ()):
+            pairs = sorted(item.get("pairs", ()), key=lambda pair: pair["status"] == "not_applicable")
+            for pair in pairs:
                 source, target = pair["splits"]
                 population = pair["target"]
                 counts = ""
