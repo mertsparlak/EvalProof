@@ -324,3 +324,54 @@ satır konumlarını, skorları ve toplu sayıları yazar:
 ```powershell
 python -B tests/gsm8k_candidate_audit.py $source --output $auditReport
 ```
+
+### Independent Threshold Check on AQuA-RAT
+
+[AQuA-RAT](https://github.com/google-deepmind/AQuA/tree/26b64ed1f22208c6742f47df547dfd65088ec30d)
+ham split'leri kullanıldı. Resmî test split'indeki 254 kaydın tamamı ve
+97.467 orijinal train kaydından seed 42 ile seçilen 16.000 kayıt karşılaştırıldı.
+Girdi, özgün soru ve seçeneklerin sırası korunarak birleştirildi.
+`correct` ve `rationale` alanları karşılaştırmaya girmedi. Veri eklenmedi,
+yeniden yazılmadı veya split'ler arasında taşınmadı.
+
+Yayın koşulu önceden sabitlendi: 0,65 eşiğini geçen ilgili referans
+çiftlerinin en az %90'ı yakalanmalı ve getirilen çiftlerin en az %80'i
+incelemeye değer olmalı. Eşik değiştirilmedi. MinHash/LSH'den bağımsız
+olarak 4.064.000 çiftte tam Jaccard hesaplandı. 0,55, yalnızca 0,65 altında
+kalan örnekleri okumak için kullanılan tanı sınırıydı.
+
+| Elle doğrulanan ilişki | 0,65 ve üstünde | 0,55 dahil, 0,65 altında |
+| --- | ---: | ---: |
+| Aynı problem, farklı yazım veya seçenekler | 8 | 2 |
+| Aynı ayırt edici kurgunun varyantı | 9 | 7 |
+| İlgisiz, ortak kalıp veya konu | 6 | 7 |
+| Toplam | 23 | 16 |
+
+LSH eşik üstündeki 23 çiftin tamamını getirdi; bu örneklemde eşik
+üstü aday kaybı yoktu. İlgili çiftlerin tamamı görünür kaldı, ancak
+çift düzeyindeki isabet 17/23 (%73,9) ile %80 koşulunun altında kaldı.
+Altı ilgisiz çift iki test satırında toplandı. Örneğin farklı ifadelerin
+birler basamağını soran kayıtlar, aynı soru cümlesini ve benzer sayısal
+seçenekleri kullansa da aynı problemi ölçmüyor. 23 çiftin hiçbiri
+otomatik içerik adayı veya yüksek önem almadı.
+
+Eşik altında kalan dokuz ilgili çift içinde iki aynı problem vardı.
+Örneğin aynı yaş sorusunun farklı seçenekli iki yazımı, yalnız soru
+karşılaştırmasında yaklaşık 0,90 olmasına karşın tam girdide 0,647'de kaldı.
+Bu kaçak LSH kaynaklı değil; birleşik girdi skoru 0,65'in altında.
+0,55'in altındaki semantik tekrarlar ölçülmedi.
+
+Karar: ayrı opt-in eklenmedi ve mevcut şablon opt-in'i değişmedi.
+Bir sonraki deney, soru gövdesi, seçenekler ve anlamı değiştiren
+matematiksel farkları ayrı kanıt olarak değerlendirmeli. Bu örnekleme
+bakıp eşik gevşetilmeyecek.
+
+[Deney aracı](../../tests/aqua_input_candidate_audit.py) kaynak
+özetlerini ve elle incelenen çiftleri sabitler. Arşivdeki `train.json`
+ve `test.json` dosyalarının içeriği değiştirilmeden, aşağıdaki komut
+için yerelde `train.jsonl` ve `test.jsonl` adlarıyla kullanılabilir.
+Komut önce JSON raporu yazar, ardından yayın koşulu geçilmediyse 1 döner.
+
+```powershell
+python -B tests/aqua_input_candidate_audit.py $source --output $auditReport
+```
