@@ -8,11 +8,24 @@ from evalproof.similarity import compute_exact_jaccard, extract_shingles
 
 
 THRESHOLD = 0.65
-VERSION = "declared_question_v1"
+VERSION = "declared_question_v2"
 MIN_SHARED_PROSE_WORDS = 12
 MAX_OBSERVATION_UNITS = 32_000_000
 WORDS = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
 MATH = re.compile(r"\d+(?:[.,]\d+)*|<=|>=|!=|==|[+\-\u2212\u00d7\u00f7*/^<>=\u2264\u2265\u2260%|!]")
+SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+CHOICE_LINE = re.compile(r"^([A-Za-z]|\d{1,2})[).:]\s*(\S.*)$")
+LITERAL_QUESTION_TOKEN = re.compile(r"\w+|[^\w\s]")
+GENERIC_CHOICES = frozenset({
+    "true", "false", "yes", "no", "none", "all of the above", "none of the above",
+    "all of these", "none of these", "cannot be determined", "not enough information",
+})
+QUESTION_FRAME_WORDS = frozenset(
+    "all an are as at be by can could do does for from had has have how in is it its may might "
+    "must of on or should than that the their them these they this those to was were what when "
+    "where which who why will with would following statement statements example examples".split()
+)
+POLARITY_WORDS = frozenset("not never no except least most only always all more less before after".split())
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,13 +56,85 @@ def observe_declared_input(question: object, choices: object = None) -> Declared
     return DeclaredInput(question, choices, prose, math, operators)
 
 
+def choice_values(text: str | None) -> set[str]:
+    if text is None:
+        return set()
+    labels, values = set(), set()
+    for line in text.splitlines():
+        match = CHOICE_LINE.fullmatch(line.strip())
+        if match is None or match[1].casefold() in labels:
+            return set()
+        labels.add(match[1].casefold())
+        value = " ".join(match[2].split()).removesuffix(".")
+        if value.casefold() not in GENERIC_CHOICES and any(char.isalpha() for char in value):
+            values.add(value)
+    return values if len(labels) >= 2 else set()
+
+
+def _passage_and_ask(question):
+    question = question.rstrip()
+    if not question.endswith("?"):
+        return None
+    parts = SENTENCE_BOUNDARY.split(question)
+    if len(parts) < 2:
+        return None
+    passage = " ".join(" ".join(parts[:-1]).split())
+    ask = parts[-1]
+    if "?" in passage or len(WORDS.findall(passage)) < MIN_SHARED_PROSE_WORDS or len(WORDS.findall(ask)) < 4:
+        return None
+    return passage, ask
+
+
+def _different_asks_after_shared_passage(left, right):
+    a, b = _passage_and_ask(left.question), _passage_and_ask(right.question)
+    if a is None or b is None:
+        return False
+    short, long = sorted((a[0], b[0]), key=len)
+    if short != long and not long.endswith(" " + short):
+        return False
+    score = compute_exact_jaccard(extract_shingles(a[1]), extract_shingles(b[1]))
+    if score >= THRESHOLD:
+        return False
+    choices_a, choices_b = choice_values(left.choices), choice_values(right.choices)
+    return bool(choices_a and choices_b and choices_a.isdisjoint(choices_b))
+
+
+def _short_repeat_choices(left, right, shared):
+    if (min(len(left.prose), len(right.prose)) < 4
+            or max(len(left.prose), len(right.prose)) > MIN_SHARED_PROSE_WORDS
+            or len(left.prose) + len(right.prose) - 2 * shared > 1
+            or len((set(left.prose) & set(right.prose)) - QUESTION_FRAME_WORDS) < 2
+            or left.math != right.math):
+        return 0
+    # Preserve case, single-letter variables, and punctuation in short questions.
+    # At most one extra word is allowed; replacing a word is not corroboration.
+    tokens_a = tuple(LITERAL_QUESTION_TOKEN.findall(left.question.rstrip().removesuffix("?")))
+    tokens_b = tuple(LITERAL_QUESTION_TOKEN.findall(right.question.rstrip().removesuffix("?")))
+    short, long = sorted((tokens_a, tokens_b), key=len)
+    if short != long:
+        if len(long) != len(short) + 1:
+            return 0
+        pos = next((i for i, token in enumerate(short) if token != long[i]), len(short))
+        extra = long[pos]
+        if (not extra.isalpha() or len(extra) < 2 or extra.casefold() in POLARITY_WORDS
+                or short[pos:] != long[pos + 1:]):
+            return 0
+    return len(choice_values(left.choices) & choice_values(right.choices))
+
+
 def assess_declared_pair(left: DeclaredInput, right: DeclaredInput) -> tuple[str, dict]:
     if left.question == right.question and left.choices == right.choices:
         return "exact_input", {}
     matcher = SequenceMatcher(None, left.prose, right.prose, autojunk=False)
     shared = sum(block.size for block in matcher.get_matching_blocks())
+    additional = {}
     if shared < MIN_SHARED_PROSE_WORDS:
-        return "insufficient_context", {}
+        count = _short_repeat_choices(left, right, shared)
+        if not count:
+            return "insufficient_context", {}
+        additional = {"review_basis": "short_question_shared_choice", "shared_choice_count": count}
+    elif _different_asks_after_shared_passage(left, right):
+        return "shared_passage_different_question", {}
 
     if left.choices is None or right.choices is None:
         options_score, options_equal = None, None
@@ -65,4 +150,4 @@ def assess_declared_pair(left: DeclaredInput, right: DeclaredInput) -> tuple[str
     else:
         math_difference = "value_change"
     return "review", {"matched_prose_words": shared, "options_score": options_score,
-                      "options_equal": options_equal, "math_difference": math_difference}
+                      "options_equal": options_equal, "math_difference": math_difference, **additional}

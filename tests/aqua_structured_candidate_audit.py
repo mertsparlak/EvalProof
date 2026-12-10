@@ -121,6 +121,9 @@ def scan(root, sample):
         for match in ev["matched_training_records"]:
             scores = {key: match[key] for key in
                       ("matched_prose_words", "options_score", "options_equal", "math_difference")}
+            for key in ("review_basis", "shared_choice_count"):
+                if key in match:
+                    scores[key] = match[key]
             pairs[(match["row"], ev["evaluation_row"])] = (match["similarity_score"], scores)
     return pairs, report["scan"]["rule_coverage"][RULE_ID], round(duration, 3)
 

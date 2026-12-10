@@ -470,3 +470,32 @@ bulunduğu dizindir. Koşu, mevcut Parquet opsiyonel bağımlılığını gerekt
 ```powershell
 python -B tests/arc_easy_declared_input_audit.py $source --output $auditReport
 ```
+
+### ARC-Easy Follow-Up: Short Questions and Shared Passages
+
+Aynı ARC-Easy split'leri ve elle incelenmiş çiftler kullanıldı.
+`declared_question_v2` aday üretimini değiştirmedi: 0,65 üstündeki
+71 adayın tamamı yine LSH'den geçti ve iki birebir girdi ayrı exact
+kuralında kaldı. Yalnızca [karar kanıtı](../03-rule-design/contamination-rules.md#declared-question-opt-in)
+değişti.
+
+| Aynı etiketli eşik üstü çiftler | Önce | Sonra |
+| --- | ---: | ---: |
+| Bildirilen yakın tekrar | 10 | 12 |
+| Bildirilen anlamlı varyant | 1 | 3 |
+| İlgisiz inceleme uyarısı | 4 | 0 |
+| Kaçan yakın tekrar | 17 | 15 |
+| Kaçan ilgili çift (tekrar ve varyant toplamı) | 33 | 29 |
+
+Önceki 11 ilgili bulgunun tamamı korundu. Güneş ışığı ve fiziksel
+değişim sorularında farklı seçenek dizileri olsa da ortak seçenek ve
+korunan kısa soru ifadesi inceleme için yeterli kanıt verdi. Önceki
+dört yanlış uyarıda ise ortak pasajın dışındaki asıl sorular ve
+seçenekler ayrışıyordu. Bu dört çift raporlanmadı.
+
+0,65'in altındaki çiftler bu değişikliğin kapsamı dışında; önceki
+30 çiftlik tanı örneklemi değişmedi. Bu sonuç aynı ARC-Easy çiftleri
+üzerinde iyileştirmedir, başka fen veri setlerinde sıfır yanlış uyarı
+garantisi değildir. AQuA-RAT yeniden koşusunda 27 eşleşme ve GSM8K
+yeniden koşusunda bilinen dört eşleşme korundu. Değişiklik sadece mevcut
+`similarity.declared_input_candidates` opt-in'inde çalışır.

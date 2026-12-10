@@ -90,11 +90,29 @@ for per-category evidence and partial coverage.
 
 The independent [declared-question profile](../02-architecture/configuration-and-schema.md#similarity-defaults)
 replaces rendered-prompt candidate retrieval for this rule only. A
-question candidate needs character-trigram Jaccard of at least 0.65 and
-at least 12 ordered shared prose words. Numbers, operators and single-letter
-tokens are not prose evidence. Identical declared inputs (question and
-ordered choice text) are skipped; an identical question with different
-choices can still be reviewed.
+question candidate needs character-trigram Jaccard of at least 0.65.
+Identical declared inputs (question and ordered choice text) are excluded;
+the exact-input rule checks those independently.
+
+Normally a candidate needs at least 12 ordered shared prose words. Numbers,
+operators and single-letter tokens are not prose evidence. There are two
+additional checks:
+
+- Short questions of four to 12 prose words can be reviewed with at least
+  two distinct shared words outside the generic question frame and at
+  least one identical substantive choice value. The literal question
+  tokens must align with at most one added prose word, no substitution,
+  no added polarity or comparison word, and no change to number or
+  operator tokens. An optional final question mark is ignored. Choice
+  labels, choice order, and terminal periods do not affect this
+  corroboration; placeholder choices and stand-alone numeric choices do
+  not count.
+- A shared passage cannot establish question overlap on its own. Where
+  both inputs have a single, separable final question, the text before
+  it is the same (or one is a whitespace-delimited suffix of the other),
+  the final questions score below 0.65, and parseable substantive choices
+  are disjoint, the candidate is not reported. Ambiguous segmentation or
+  missing choice corroboration retains the ordinary behavior.
 
 Choice similarity and lexical math differences are separate evidence;
 neither is used as an assertion of mathematical equivalence. A retained

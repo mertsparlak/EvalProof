@@ -282,10 +282,12 @@ highest Jaccard to its own row. Report evidence never includes prompt or
 payload text. When opt-in is disabled these fields are absent.
 
 For the separate declared-question profile, `method` is
-`declared_question_v1`. Ordinary coverage keys describe the question
+`declared_question_v2`. Ordinary coverage keys describe the question
 index, not rendered prompts. `reported_pairs` counts review candidates
 before evidence truncation; `rejected_pairs` counts exact declared inputs
-and insufficient-context candidates separately. If the observation budget
+(`exact_input`), insufficient context (`insufficient_context`), and
+shared passages with different final questions
+(`shared_passage_different_question`) separately. If the observation budget
 is exhausted, coverage is `partial` with reason
 `input_observation_budget_exhausted`; no partial subset is scored.
 
@@ -298,6 +300,8 @@ Each bounded training match supplies its own question score,
 `math_difference` (`no_tokens`, `unchanged`, `value_change`, or
 `operator_change`). Choice fields are null when not declared. The math
 indicator describes lexical token differences, not solved equations.
+Matches accepted via the short-question path also carry
+`review_basis: short_question_shared_choice` and `shared_choice_count`.
 Questions, choices and mathematical tokens are not emitted.
 
 ## Design Decisions

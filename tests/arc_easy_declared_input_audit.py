@@ -155,6 +155,8 @@ def audit(source):
             category = "lsh_missed"
         elif decision == "insufficient_context":
             category = "context_rejected"
+        elif decision == "shared_passage_different_question":
+            category = "shared_passage_different_question"
         else:
             category = "returned"
             if findings.get(pair) != (round(score, 4), evidence):
@@ -178,15 +180,26 @@ def audit(source):
             pool = list(by_target.values())
         pool = sorted(pool, key=lambda r: (r["test"], r["train"]))
         samples[category] = rng.sample(pool, min(30, len(pool)))
-    human = {}
-    for category, judgments in VERDICTS.items():
-        pool = samples[category] if category == "below_threshold" else by_category[category]
-        by_pair = {(train, test): verdict for verdict, pairs in judgments.items() for train, test in pairs}
-        if by_pair.keys() != {(row["train"], row["test"]) for row in pool}:
-            raise ValueError(f"The frozen human judgments do not match the measured {category} pairs.")
-        for record in pool:
-            record["human_verdict"] = by_pair[record["train"], record["test"]]
-        human[category] = Counter(by_pair.values())
+    human, baseline = review_results(by_category, samples["below_threshold"])
+    old_relevant = baseline["returned"]["repeat"] + baseline["returned"]["variant"]
+    new_relevant = human["returned"]["repeat"] + human["returned"]["variant"]
+    old_false = baseline["returned"]["shared_context"] + baseline["returned"]["different_question"]
+    new_false = human["returned"]["shared_context"] + human["returned"]["different_question"]
+    known_relevant = sum(counts["repeat"] + counts["variant"] for category, counts in baseline.items()
+                         if category != "below_threshold")
+    comparison = {
+        "relevant_reported": [old_relevant, new_relevant],
+        "false_reviews": [old_false, new_false],
+        "known_relevant_missed_at_threshold": [known_relevant - old_relevant, known_relevant - new_relevant],
+        "known_repeats_missed_at_threshold": [
+            baseline["context_rejected"]["repeat"],
+            sum(counts["repeat"] for category, counts in human.items()
+                if category not in {"returned", "below_threshold"}),
+        ],
+    }
+    old_relevant_pairs = set(VERDICTS["returned"]["repeat"] + VERDICTS["returned"]["variant"])
+    if not (new_relevant > old_relevant and new_false < old_false and old_relevant_pairs <= findings.keys()):
+        raise ValueError("The verified follow-up must improve both reviewed outcomes.")
 
     kept_stems = {r["test"] for r in by_category["returned"]}
     high_threshold = sum(score >= THRESHOLD for score in exact.values())
@@ -195,10 +208,36 @@ def audit(source):
         "oracle_floor": FLOOR, "oracle_pairs_above_threshold": high_threshold, "lsh_pairs_above_threshold": len(candidates),
         "counts": {category: len(rows) for category, rows in sorted(by_category.items())},
         "groups_returned": len(kept_stems), "runtime_seconds": duration, "audit_seconds": round(perf_counter()-t_start, 3),
-        "exact_rule_matches": len(exact_pairs), "human_verdicts": human,
+        "exact_rule_matches": len(exact_pairs), "human_verdicts": human, "baseline_vs_current": comparison,
         "samples": samples, "pairs": by_category,
     }
     return result
+
+
+def review_results(by_category, below_sample):
+    baseline = {category: Counter({verdict: len(pairs) for verdict, pairs in judgments.items()})
+                for category, judgments in VERDICTS.items()}
+    labels = {
+        (train, test): verdict
+        for category, judgments in VERDICTS.items() if category != "below_threshold"
+        for verdict, pairs in judgments.items() for train, test in pairs
+    }
+    below_labels = {pair: verdict for verdict, pairs in VERDICTS["below_threshold"].items() for pair in pairs}
+    primary_pairs = {
+        (row["train"], row["test"])
+        for category, rows in by_category.items() if category != "below_threshold" for row in rows
+    }
+    if labels.keys() != primary_pairs or below_labels.keys() != {(row["train"], row["test"]) for row in below_sample}:
+        raise ValueError("The frozen human judgments do not match the measured pairs.")
+    human = {}
+    for category, rows in by_category.items():
+        pool = below_sample if category == "below_threshold" else rows
+        lookup = below_labels if category == "below_threshold" else labels
+        for row in pool:
+            row["human_verdict"] = lookup[row["train"], row["test"]]
+        human[category] = Counter(row["human_verdict"] for row in pool)
+    return human, baseline
+
 
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)

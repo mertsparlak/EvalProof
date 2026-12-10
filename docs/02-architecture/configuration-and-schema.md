@@ -268,6 +268,9 @@ artifacts:
 Declare one ordered scalar string field for question text, or two with
 choices as the second string. For a multiple-choice dataset, provide the
 choices as text in their input order; arrays are not implicitly converted.
+Use one uniquely labeled choice per line, such as `A) choice text`, to make
+the short-question and shared-passage checks eligible. Unstructured choice
+text can still have a similarity score without those checks.
 Do not omit per-example context that belongs in the question. Missing,
 non-string, blank, or oversized values are not substituted with rendered
 text. This profile fixes character trigrams, 64 hashes, 16 bands and a

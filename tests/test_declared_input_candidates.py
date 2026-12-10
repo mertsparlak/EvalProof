@@ -129,3 +129,68 @@ def test_budget_exhaustion_is_partial(tmp_path, monkeypatch):
 def test_template_and_declared_input_profiles_cannot_be_enabled_together(tmp_path):
     assert run(tmp_path, template=True) == (3, None)
     assert run(tmp_path, enabled="true") == (3, None)
+
+
+def test_short_question_with_changed_choices_is_review(tmp_path):
+    question = "Where do green plants get the energy to make food?"
+    write_rows(tmp_path, "train", [{"question": question, "choices": "A) sunlight\nB) soil"}])
+    write_rows(tmp_path, "test", [{"question": question, "choices": "B) air\nA) sunlight"}])
+    code, report = run(tmp_path)
+    assert code == 0
+    finding, = report["findings"]
+    assert finding["severity"] == "medium" and finding["confidence"] == "heuristic"
+    ev = finding["evidence"]
+    assert ev["configured_threshold"] == .65
+    assert ev["method_version"] == "declared_question_v2"
+    match, = ev["matched_training_records"]
+    assert match["review_basis"] == "short_question_shared_choice"
+    assert match["shared_choice_count"] == 1 and not match["options_equal"]
+
+
+@pytest.mark.parametrize(("left", "right", "choices_a", "choices_b"), [
+    ("Which of the following statements is true?", "Which of the following statements is true?",
+     "A) sunlight\nB) soil", "B) air\nA) sunlight"),
+    ("Which device uses sunlight?", "Which device does not use sunlight?",
+     "A) solar cell\nB) soil", "A) solar cell\nB) air"),
+    ("Which objects should students safely recycle?", "Which objects should students not safely recycle?",
+     "A) clean paper\nB) rubber", "A) clean paper\nB) air"),
+    ("Which metal has the chemical symbol Co?", "Which metal has the chemical symbol CO?",
+     "A) cobalt\nB) nickel", "A) cobalt\nB) copper"),
+    ("Which plant part absorbs water?", "Which plant part absorbs water?",
+     "A) roots\nB) none of the above", "A) stem\nB) none of the above"),
+    ("Which plant part absorbs water?", "Which plant part absorbs water?",
+     "roots\nleaves", "roots\nstem"),
+    ("Which plant part absorbs water?", "Which plant part absorbs water?",
+     "A) roots\nA) leaves", "A) roots\nB) stem"),
+])
+def test_short_question_ambiguous_witnesses_are_not_reported(left, right, choices_a, choices_b):
+    assert assess_declared_pair(observe_declared_input(left, choices_a),
+                                observe_declared_input(right, choices_b)) == ("insufficient_context", {})
+
+
+def test_shared_passage_and_different_asks_do_not_generate_a_finding(tmp_path):
+    passage = (
+        "The museum stores drawings and maps in a spacious archive. The curator updates the inventory "
+        "on Monday after the public exhibition has been open for several weeks."
+    )
+    train = {"question": passage + " Which department manages the insurance policy?",
+             "choices": "A) finance office\nB) archive committee"}
+    test = {"question": "Use the information below. " + passage + " What should visitors bring to the gallery?",
+            "choices": "A) admission ticket\nB) travel guide"}
+    write_rows(tmp_path, "train", [train])
+    write_rows(tmp_path, "test", [test])
+    code, report = run(tmp_path)
+    assert code == 0 and not report["findings"]
+    assert report["scan"]["rule_coverage"][RULE_ID]["rejected_pairs"] == {
+        "shared_passage_different_question": 1
+    }
+    left = observe_declared_input(train["question"])
+    right = observe_declared_input(test["question"])
+    assert assess_declared_pair(left, right)[0] == "review"
+    right = observe_declared_input(train["question"], test["choices"])
+    left = observe_declared_input(train["question"], train["choices"])
+    assert assess_declared_pair(left, right)[0] == "review"
+    first_ask = "What does the exhibit contain? "
+    left = observe_declared_input(first_ask + train["question"], train["choices"])
+    right = observe_declared_input(first_ask + test["question"], test["choices"])
+    assert assess_declared_pair(left, right)[0] == "review"
