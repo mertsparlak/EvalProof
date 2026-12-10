@@ -31,6 +31,7 @@ from evalproof.reporting import (
 )
 from evalproof.rule_engine import RuleSelectionError, ScanContext, default_registry, execute_rules
 import evalproof.rules  # Ensures built-in MVP rules are registered
+from evalproof.rules.train_eval_near_duplicate import RULE_ID as CROSS_SPLIT_NEAR_RULE
 
 
 RULE_CONFIDENCE = {
@@ -230,7 +231,10 @@ def run_scan(args: argparse.Namespace, progress=None) -> int:
             "dataset.invalid_text_encoding",
         } | SIMILARITY_RULES
         retain_row_data = not set(active_rule_ids).issubset(lightweight_rule_ids)
-        project_idx = ProjectIndex(cfg, scan_root=scan_root, retain_row_data=retain_row_data)
+        project_idx = ProjectIndex(
+            cfg, scan_root=scan_root, retain_row_data=retain_row_data,
+            observe_cross_split_inputs=CROSS_SPLIT_NEAR_RULE in active_rule_ids,
+        )
         if progress is None:
             project_idx.build(list(artifacts_map.values()))
         else:

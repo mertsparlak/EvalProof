@@ -164,6 +164,11 @@ Near-duplicate contamination:
 - `contamination.duplicate_eval_near_duplicate`
 - `contamination.duplicate_train_near_duplicate`
 
+When a dataset stores the rendered prompt and per-example input separately,
+the [experimental template-aware profile](docs/02-architecture/configuration-and-schema.md#similarity-defaults)
+can label a train/eval near match as input overlap, shared template, or needing
+review. It is off by default and does not change candidate discovery.
+
 Trust and safety checks:
 
 - `contamination.rag_answer_leakage`

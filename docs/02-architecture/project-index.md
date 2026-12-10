@@ -407,6 +407,15 @@ Exact Jaccard still uses complete shingle sets. Candidate recall is approximate;
 determinism does not imply exhaustive discovery. Cross-process tests must vary
 `PYTHONHASHSEED`; same-process repeated scans alone do not prove this contract.
 
+When template-aware cross-split verification is active, the project index
+stores bounded input observations by the existing similarity item ID.
+These are private to the scan and do not change MinHash, Jaccard, or exact
+input hashes. The scan-wide budget charges input characters plus 16 units
+per input token, up to 16,000,000 units. If exhausted, all observations are
+discarded so results cannot depend on artifact traversal order. The
+[cross-split rule](../03-rule-design/contamination-rules.md#template-aware-opt-in)
+owns classification; only report-safe scores and locations are emitted.
+
 ## Artifact Fingerprints
 
 Artifact fingerprints are `sha256` hashes over normalized artifact content.

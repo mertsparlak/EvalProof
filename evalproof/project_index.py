@@ -27,6 +27,7 @@ from evalproof.dataset_card import read_dataset_card
 from evalproof.dataset_input import hash_value, input_identity, value_at
 from evalproof.finding import Diagnostic, DiagnosticSeverity, DiagnosticCode, canonical_json_dumps
 from evalproof.similarity import SimilarityCandidate, SimilarityIndex, extract_target_similarity_text
+from evalproof.template_similarity import InputObservation, MAX_STORED_UNITS, observe_input
 
 
 TRIVIAL_LABELS: Set[str] = {"yes", "no", "true", "false"}
@@ -306,7 +307,8 @@ def extract_target_values(row_data: Any, aliases: List[str]) -> Optional[Tuple[s
 
 
 class ProjectIndex:
-    def __init__(self, config: Config, scan_root: Optional[str] = None, retain_row_data: bool = True):
+    def __init__(self, config: Config, scan_root: Optional[str] = None, retain_row_data: bool = True,
+                 observe_cross_split_inputs: bool = True):
         self.config = config
         self.scan_root = scan_root
         self.retain_row_data = retain_row_data
@@ -314,6 +316,13 @@ class ProjectIndex:
         self.artifacts_by_role: Dict[str, List[Artifact]] = {}
         self.rows_by_artifact: Dict[str, List[RowRecord]] = {}
         self.input_selections = {a.path: a.model_input for a in config.artifacts if a.model_input is not None}
+        self._template_fields = {
+            path: selection.fields[0] for path, selection in self.input_selections.items()
+            if len(selection.fields) == 1 and selection.message_field is None
+        } if config.similarity.template_aware and observe_cross_split_inputs else {}
+        self.template_inputs: dict[str, InputObservation] = {}
+        self.template_input_budget_exhausted = False
+        self._template_input_units = 0
         self.input_hashes: Dict[str, List[Tuple[int, str]]] = {}
         self.input_exclusions: Dict[str, Counter] = {}
         self.group_fields = {a.path: a.group_field for a in config.artifacts if a.group_field is not None}
@@ -347,6 +356,9 @@ class ProjectIndex:
     def build(self, artifacts: List[Artifact], on_artifact=None):
         """Index derived facts across all candidate artifacts."""
         self._similarity_candidates_cache.clear()
+        self.template_inputs.clear()
+        self.template_input_budget_exhausted = False
+        self._template_input_units = 0
         self.eval_metadata.clear()
         self.eval_metadata_locations.clear()
         self.encoding_issues.clear()
@@ -1053,6 +1065,17 @@ class ProjectIndex:
             return
         row_str = extract_target_similarity_text(row_data, self.config.similarity)
         item_id = f"{art.path}:row:{row_num}"
+        field = self._template_fields.get(art.path)
+        if field is not None and not self.template_input_budget_exhausted and isinstance(row_data, dict):
+            observation = observe_input(row_str, row_data.get(field))
+            if observation is not None:
+                self._template_input_units += len(observation.payload) + 16 * len(observation.tokens)
+                if self._template_input_units > MAX_STORED_UNITS:
+                    # Clear all observations so a budget limit cannot make traversal order affect classification.
+                    self.template_inputs.clear()
+                    self.template_input_budget_exhausted = True
+                else:
+                    self.template_inputs[item_id] = observation
         self.similarity_index.add_item(
             item_id=item_id,
             text=row_str,

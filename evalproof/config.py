@@ -179,6 +179,7 @@ class SimilarityConfig:
     threshold: float = 0.85
     focus_roles: List[str] = field(default_factory=lambda: ["user"])
     focus_fields: List[str] = field(default_factory=lambda: ["prompt", "input", "query", "user", "user_message"])
+    template_aware: bool = False
 
 
 @dataclass
@@ -566,7 +567,8 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
         if not isinstance(sim_data, dict):
             raise ConfigError("'similarity' must be an object.")
         for key in sim_data:
-            if key not in {"enabled", "shingle_size", "num_hashes", "bands", "threshold", "focus_roles", "focus_fields"}:
+            if key not in {"enabled", "shingle_size", "num_hashes", "bands", "threshold", "focus_roles", "focus_fields",
+                           "template_aware"}:
                 raise ConfigError(f"Invalid key under 'similarity': '{key}'.")
 
         if "enabled" in sim_data:
@@ -574,6 +576,12 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(val, bool):
                 raise ConfigError("'similarity.enabled' must be a boolean.")
             cfg.similarity.enabled = val
+
+        if "template_aware" in sim_data:
+            val = sim_data["template_aware"]
+            if not isinstance(val, bool):
+                raise ConfigError("'similarity.template_aware' must be a boolean.")
+            cfg.similarity.template_aware = val
 
         if "shingle_size" in sim_data:
             val = sim_data["shingle_size"]

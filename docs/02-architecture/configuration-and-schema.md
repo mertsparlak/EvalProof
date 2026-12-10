@@ -100,6 +100,7 @@ Schema field types:
 - `similarity.threshold`: number between `0.0` and `1.0`
 - `similarity.focus_roles`: list of strings
 - `similarity.focus_fields`: list of strings
+- `similarity.template_aware`: boolean
 
 Allowed severity strings are `critical`, `high`, `medium`, and `low`.
 
@@ -207,6 +208,38 @@ Default `similarity.threshold` is `0.85`.
 Default `similarity.focus_roles` is `["user"]`.
 
 Default `similarity.focus_fields` is `["prompt", "input", "query", "user", "user_message"]`.
+
+Default `similarity.template_aware` is `false`. Enable it only for a scan
+where you can declare the complete per-example input separately from the
+rendered prompt. The option affects only
+[`contamination.train_eval_near_duplicate`](../03-rule-design/contamination-rules.md#contaminationtrain_eval_near_duplicate)
+and does not change which text the similarity engine indexes or how it finds
+candidates. For example, with a rendered `prompt` field and a separate string
+`payload` field on both sides:
+
+```yaml
+similarity:
+  template_aware: true
+  focus_fields: [prompt]
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      fields: [payload]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      fields: [payload]
+```
+
+The first opt-in profile uses a single top-level string slot in
+`model_input.fields` with no message selection. Do not map a short question
+alone if variable context, options, or other fields also form the example
+input. The scanner does not infer an input field or strip an inline prompt
+based on formatting. Unverifiable inputs produce review findings; a passing
+CI exit code does not imply that the template-aware coverage was complete.
 
 The similarity configuration applies only to near-duplicate rules. Exact-overlap rules do not use MinHash or LSH.
 

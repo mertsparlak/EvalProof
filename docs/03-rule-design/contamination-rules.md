@@ -59,6 +59,33 @@ Impact: evaluation results may be inflated because near-duplicate evaluation sam
 
 Recommendation: remove or rewrite near-duplicate records, then rerun the scan.
 
+#### Template-Aware Opt-In
+
+The [explicit-input profile](../02-architecture/configuration-and-schema.md#similarity-defaults)
+classifies existing candidates without changing the candidate threshold or
+removing findings. Each declared input must be a nonblank string that occurs
+exactly once, without splitting a word, in the rendered comparison text.
+Inputs over 4,096 characters or 512 tokens, or rendered texts over 16,384
+characters, are not observed.
+
+- `content_overlap_candidate` (`high`, `likely`): both declared inputs
+  contain at least 12 word tokens, and they are identical or one is contained
+  verbatim in the other with ordered token similarity of at least 0.90 and
+  no added numeric or operator tokens. This is evidence of input overlap,
+  not proof of contamination or semantic equivalence.
+- `shared_template` (`medium`, `heuristic`): both declared inputs contain
+  at least 12 word tokens, the prefix and suffix outside the input match
+  exactly, that envelope contains at least 16 tokens and covers at least
+  half of each rendered token span, and ordered input similarity is at
+  most 0.50.
+- `needs_review` (`medium`, `heuristic`): insufficient or ambiguous
+  evidence for either conclusion.
+
+Group priority is content, review, then template. Existing severity overrides
+still apply; the medium classifications do not fail default CI. See the
+[JSON report](../05-cli-and-reports/json-report.md#rule-execution-coverage)
+for per-category evidence and partial coverage.
+
 ### `contamination.duplicate_eval_sample`
 
 Detects duplicate normalized records within evaluation or benchmark datasets.

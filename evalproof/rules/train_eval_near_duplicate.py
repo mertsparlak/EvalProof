@@ -1,16 +1,61 @@
 """contamination.train_eval_near_duplicate rule implementation."""
 
+from collections import Counter
 from typing import Any, Dict, List, Set, Tuple
 
 from evalproof.finding import Confidence, Finding, Location, Severity
 from evalproof.rule_engine import Rule, ScanContext
 from evalproof.rules._evidence import add_bounded_sample
+from evalproof.template_similarity import CONTENT, PRIORITY, REVIEW, TEMPLATE, VERSION, classify
 
 RULE_ID = "contamination.train_eval_near_duplicate"
 
 
 def _sample_key(item):
     return item["path"], item["row"], -item["similarity_score"]
+
+
+def _score_key(item):
+    return -item["similarity_score"], item["path"], item["row"]
+
+
+def _representative_key(kind, item):
+    if kind == CONTENT:
+        return (-item["residual_score"], *_score_key(item))
+    if kind == TEMPLATE:
+        return (-item["template_ratio"], item["residual_score"], *_score_key(item))
+    return _score_key(item)
+
+
+def _annotate_pair(group, sample, train_input, eval_input):
+    kind, reason, scores = classify(train_input, eval_input)
+    group.setdefault("kind_counts", Counter())[kind] += 1
+    reps = group.setdefault("kind_representatives", {})
+    annotated = {**sample, **scores, "reason": reason}
+    if kind not in reps or _representative_key(kind, annotated) < _representative_key(kind, reps[kind]):
+        reps[kind] = annotated
+    if "highest_similarity_match" not in group or _score_key(sample) < _score_key(group["highest_similarity_match"]):
+        group["highest_similarity_match"] = sample
+    return train_input is None or eval_input is None
+
+
+TEMPLATE_OUTCOMES = {
+    CONTENT: (
+        "Declared model inputs overlap",
+        "Repeated sample-specific input can inflate scores across splits.",
+        "Verify source lineage before keeping these samples in separate splits.",
+    ),
+    TEMPLATE: (
+        "Shared rendered template with different declared model inputs",
+        "The shared envelope explains much of the similarity; the declared inputs differ.",
+        "Verify that the declared field covers the sample-specific input before dismissing the overlap.",
+    ),
+    REVIEW: (
+        "Rendered similarity needs review",
+        "The scan could not establish whether the similarity extends to the sample-specific input.",
+        "Check the declared input boundary and inspect related rows before drawing a contamination conclusion.",
+    ),
+}
 
 
 class TrainEvalNearDuplicateRule(Rule):
@@ -47,6 +92,9 @@ class TrainEvalNearDuplicateRule(Rule):
         eval_roles = {"evaluation_dataset", "benchmark_dataset"}
         candidates = ctx.iter_near_duplicates(self.id, train_roles, eval_roles)
         eval_groups: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        template_aware = ctx.config.similarity.template_aware
+        observations = ctx.project_index.template_inputs if template_aware else {}
+        observed_pairs = unobserved_pairs = 0
 
         for cand in candidates:
             src_meta = cand.metadata.get("source_metadata", {})
@@ -60,8 +108,10 @@ class TrainEvalNearDuplicateRule(Rule):
             is_tgt_eval = bool(tgt_roles.intersection(eval_roles))
             if is_src_train and is_tgt_eval:
                 train_meta, eval_meta = src_meta, tgt_meta
+                train_id, eval_id = cand.source_id, cand.target_id
             elif is_src_eval and is_tgt_train:
                 train_meta, eval_meta = tgt_meta, src_meta
+                train_id, eval_id = cand.target_id, cand.source_id
             else:
                 continue
 
@@ -89,13 +139,30 @@ class TrainEvalNearDuplicateRule(Rule):
                 {"matches": [], "count": 0, "max_similarity_score": sim_score},
             )
             group["count"] += 1
-            add_bounded_sample(group["matches"], {
+            sample = {
                 "path": train_path,
                 "row": train_row,
                 "similarity_score": sim_score,
                 "configured_threshold": threshold,
-            }, _sample_key)
+            }
+            if template_aware:
+                if _annotate_pair(group, sample, observations.get(train_id), observations.get(eval_id)):
+                    unobserved_pairs += 1
+                else:
+                    observed_pairs += 1
+            add_bounded_sample(group["matches"], sample, _sample_key)
             group["max_similarity_score"] = max(group["max_similarity_score"], sim_score)
+
+        if template_aware:
+            coverage = ctx.rule_coverage[self.id]
+            coverage["template_aware"] = {
+                "method_version": VERSION,
+                "observed_pairs": observed_pairs,
+                "unobserved_pairs": unobserved_pairs,
+                "observation_budget_exhausted": ctx.project_index.template_input_budget_exhausted,
+            }
+            if unobserved_pairs and coverage["status"] == "applied":
+                coverage["status"] = "partial"
 
         findings: List[Finding] = []
         for eval_path, eval_row in sorted(eval_groups):
@@ -103,11 +170,32 @@ class TrainEvalNearDuplicateRule(Rule):
             matched_train = group["matches"]
             first_train = matched_train[0]
             sim_score = group["max_similarity_score"]
+            kind = None
+            template_evidence = {}
+            severity, confidence = self.default_severity, Confidence.LIKELY.value
+            impact = "Near-duplicate records between training and evaluation splits inflate evaluation scores due to data leakage."
+            recommendation = "Remove or replace near-duplicate evaluation samples to ensure benchmark validity."
+            if template_aware:
+                kind = next(label for label in PRIORITY if group["kind_counts"][label])
+                first_train = group["kind_representatives"][kind]
+                sim_score = first_train["similarity_score"]
+                template_evidence = {
+                    "near_duplicate_kind": kind,
+                    "kind_counts": {label: group["kind_counts"][label] for label in PRIORITY},
+                    "kind_representatives": group["kind_representatives"],
+                    "highest_similarity_match": group["highest_similarity_match"],
+                    "method_version": VERSION,
+                }
             match_count = group["count"]
             evidence_truncated = match_count > len(matched_train)
             loc_target = Location(role="target", path=eval_path, row=eval_row)
             loc_source = Location(role="source", path=first_train["path"], row=first_train["row"])
-            if match_count == 1:
+            if kind is not None:
+                description, impact, recommendation = TEMPLATE_OUTCOMES[kind]
+                msg = f"{description} in '{eval_path}' (row {eval_row}); {match_count} eligible training match(es)."
+                if kind != CONTENT:
+                    severity, confidence = Severity.MEDIUM.value, Confidence.HEURISTIC.value
+            elif match_count == 1:
                 msg = (
                     f"Near-duplicate evaluation record in '{eval_path}' (row {eval_row}) resembles "
                     f"training record in '{first_train['path']}' (row {first_train['row']}) with similarity score {sim_score:.4f}."
@@ -121,12 +209,12 @@ class TrainEvalNearDuplicateRule(Rule):
             findings.append(
                 Finding(
                     rule_id=self.id,
-                    severity=self.default_severity,
-                    confidence=Confidence.LIKELY.value,
+                    severity=severity,
+                    confidence=confidence,
                     title=self.title,
                     message=msg,
-                    impact="Near-duplicate records between training and evaluation splits inflate evaluation scores due to data leakage.",
-                    recommendation="Remove or replace near-duplicate evaluation samples to ensure benchmark validity.",
+                    impact=impact,
+                    recommendation=recommendation,
                     locations=[loc_target, loc_source],
                     evidence={
                         "evaluation_artifact": eval_path,
@@ -138,6 +226,7 @@ class TrainEvalNearDuplicateRule(Rule):
                         "overlap_count": match_count,
                         "matched_training_records": matched_train,
                         "evidence_truncated": evidence_truncated,
+                        **template_evidence,
                     },
                 )
             )

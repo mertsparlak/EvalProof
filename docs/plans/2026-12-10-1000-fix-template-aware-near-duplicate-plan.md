@@ -84,9 +84,9 @@ Opt-in davranışın CLI ve JSON üzerinden çalışması, 50 örneğin yeniden 
 
 ## Calibration Outcome
 
-**U1 tamamlandı. U2 kalibrasyon kapısından geçmedi. U3 açılmadı.** Deney
-yalnızca yerel kalibrasyon aracıyla çalışır. `similarity.template_aware`
-ürün seçeneği olarak eklenmedi. Tarayıcı, rapor ve CI davranışı değişmedi.
+**İlk, özel arşiv deneyi kalibrasyon kapısından geçmedi.** Bu deneyde
+tarayıcı, rapor ve CI davranışı değişmedi. Daha sonra açık girdi sınırı
+doğrulanan ayrı arşivdeki sonuçlar aşağıdadır.
 
 ### Replay
 
@@ -173,3 +173,54 @@ python -B tests/near_duplicate_template_experiment.py $audit --declared-user-pro
 
 Komut, doğrulanmış `panel-455.json` üzerinden çalışır ve toplu ölçümleri
 `declared-user-projection.json` olarak yerel inceleme dizinine yazar.
+
+### Public Explicit-Input Calibration
+
+[Super-NaturalInstructions](https://aclanthology.org/2022.emnlp-main.340/)
+seçildi. [Yayımlanan şema](https://github.com/allenai/natural-instructions/tree/55a365637381ce7f3748fa2eac7aef1a113bbb82#task-schema)
+görev tanımını ve sabit örnekleri `Instances[].input` değerinden ayrı tutuyor.
+Altı görev dosyası sabit commit ve SHA-256 ile doğrulandı. Görev kayıtları
+kendi kaynak lisanslarına tabi; ham veri depoya alınmadı.
+
+50 vakalık panel seed 42 ile oluşturuldu. 26 şablon vakası gerçek, içerikleri
+farklı kaynak örneklerini aynı görev şablonuyla birleştiriyor. Kaynak metin
+kontrolünde, yalnızca farklı ID ve hedef değerine rağmen aynı kaynak pasajını
+taşıyan bir çift bu gruptan çıkarıldı. 12 güçlü vaka kontrollü tekrar
+(aynı girdinin iki yazımı veya kısa giriş eklenmiş hali); 12 kararsız vaka
+sayı değişikliği veya eksik girdi beyanı (altışar vaka). Pozitif kontroller
+doğal train/eval sızıntısı iddiası değildir. Panel, eski taramanın zaten
+bulduğu adaylara koşulludur; paneli kurarken 438 farklı-girdi çifti aday
+olarak dönmedi ve recall hesabına alınmadı.
+
+| Kapı | Eski çıktı | Opt-in | Sonuç |
+| --- | ---: | ---: | --- |
+| Yüksek önem alan şablon vakası | 26/26 | 0/26 | En çok 5; geçti |
+| Doğrudan şablon olarak ayrılan | 0/26 | 26/26 | En az 13; geçti |
+| İçerik adayı olarak kalan güçlü vaka | 12 yüksek | 12/12 | En az 10; geçti |
+| Görünür kalan güçlü vaka | 12/12 | 12/12 | Hepsi; geçti |
+| Yüksek önem alan belirsiz vaka | 12/12 | 0/12 | Sıfır; geçti |
+| Raporlanan vaka | 50/50 | 50/50 | Hepsi; geçti |
+
+Panel dışında kalan 360 değiştirilmemiş kaynak kaydındaki taramada iki mod da
+88 holdout bulgusu ve 811 eşik üstü çift üretti. Opt-in modda 47 bulgu
+şablon, 41 bulgu inceleme olarak kaldı. Bu ikinci çalışma kapsama kontrolüdür;
+bağımsız etiketlenmiş bir doğruluk ölçümü değildir.
+
+Aynı altı kaynaktan seed 44 ile seçilen 3.600 satırda her mod üç ayrı
+işlemde ölçüldü. İki mod da aynı 997 holdout bulgusu ve 14.090 eşik üstü
+eşleşmeyi korudu. Medyan süre 6,372 saniyeden 7,366 saniyeye çıktı
+(%15,6 ek süre); gözlenen tepe bellek 142,74 MiB yerine 158,82 MiB oldu.
+Bu yerel ölçüm farklı boyutlara ve eski özel arşive genellenemez.
+
+Kalibrasyonu tekrar çalıştırmak için, [kaynak ağacındaki](https://github.com/allenai/natural-instructions/tree/55a365637381ce7f3748fa2eac7aef1a113bbb82/tasks)
+[araçta listelenen](../../tests/public_template_calibration.py) altı
+görev dosyasını depodan ayrı bir dizine al. Yerel koşu ağ bağlantısı
+veya model çağrısı yapmaz:
+
+```powershell
+python -B tests/public_template_calibration.py $source --output $calibrationReport
+```
+
+Bu sonuç yalnızca [açık girdi alanı sınıflandırmasını](../02-architecture/configuration-and-schema.md#similarity-defaults)
+opt-in olarak açar. Gömülü şablonları otomatik ayıklama, özel arşiv
+üzerinde başarı veya varsayılan CI politikasını değiştirme kararı içermez.

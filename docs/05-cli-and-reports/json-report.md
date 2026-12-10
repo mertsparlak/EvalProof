@@ -261,6 +261,26 @@ missing from the similarity index. Either kind of omission marks a rule
 `partial`. Even with status `applied`, MinHash candidate retrieval is
 approximate. Exact Jaccard is computed for candidate pairs that enter scoring.
 
+For the template-aware cross-split rule, coverage adds `template_aware` with
+`method_version`, `observed_pairs`, `unobserved_pairs` and
+`observation_budget_exhausted`. These pair counts describe only the matches
+eligible to be reported; `observed_pairs` includes short but located inputs.
+A missing or unverifiable input on either side is counted as unobserved and
+changes `applied` to `partial`. If the scan-wide input observation budget
+is exhausted, no partial subset of the observations is used.
+
+The opt-in rule adds `near_duplicate_kind`, `kind_counts`,
+`kind_representatives`, `highest_similarity_match` and `method_version`
+under finding evidence. Counts include all eligible pairs before applying
+the related-record evidence cap. Each observed category has a representative
+with its training path and row, Jaccard score, `template_ratio` (the smaller
+verified envelope fraction across both rows; zero if the envelopes differ),
+`residual_score` (ordered token Dice), `residual_words` (train then holdout),
+and a reason code. Unmeasured values are null. The primary score is for the
+primary evidence row; `highest_similarity_match` separately binds the overall
+highest Jaccard to its own row. Report evidence never includes prompt or
+payload text. When opt-in is disabled these fields are absent.
+
 ## Design Decisions
 
 - JSON is the required MVP machine-readable report format.
