@@ -81,3 +81,63 @@ Gerçek arşiv ve audit dosyaları repo dışında kalır. Yerel test komutu aud
 ## Definition of Done
 
 Opt-in davranışın CLI ve JSON üzerinden çalışması, 50 örneğin yeniden üretilebilir kalibrasyon testi olması, sentetik CI testlerinin geçmesi ve şablon/kararsız kanıtın korunması gerekir. Performans ve örneklem sonuçlarını ölçümle kaydet. Deneysel profili daha geniş kullanıma açma kararı bağımsız aile doğrulamasının sonucuna bağlıdır.
+
+## Calibration Outcome
+
+**U1 tamamlandı. U2 kalibrasyon kapısından geçmedi. U3 açılmadı.** Deney
+yalnızca yerel kalibrasyon aracıyla çalışır. `similarity.template_aware`
+ürün seçeneği olarak eklenmedi. Tarayıcı, rapor ve CI davranışı değişmedi.
+
+### Replay
+
+Seed 42 ile seçilen 50 holdout satırı ve baseline bulgu özeti sabitlendi.
+Tekrar oynatma, tarayıcının MinHash imzalarını, bucket sınırını ve Jaccard
+eşiğini kullandı. Her holdout için grup toplamı, tepe skoru ve görünür
+eşleşmelerin satır/skor çiftleri doğrulandı. Böylece önceki raporun
+göstermediği 73 eşleşme de dahil olmak üzere 455 çift sınıflandırıldı.
+Ham veri, kayıt konumları ve çift bazında ölçümler depoya eklenmedi.
+
+Arşiv ve orijinal inceleme dosyaları hazırken checkout kökünden çalıştır:
+
+```powershell
+python -B tests/near_duplicate_calibration.py $audit
+python -B tests/near_duplicate_template_experiment.py $audit --replay
+```
+
+`$audit`, `near-report.json`, `review-50.md`, `config.json` ve üç
+orijinal JSONL split dosyasının bulunduğu `data/` dizinini içeren yerel
+inceleme yoludur. İkinci komut, doğruladığı `panel-455.json` dosyasını
+ve `template-experiment.json` sonuç dosyasını bu dizine yazar.
+
+### Measured Results
+
+| Profil | Şablon grubunda yüksek (26) | Doğrudan şablon (26) | Güçlü aday grubunda yüksek (12) | Güçlü aday incelemede (12) | Belirsiz grupta yüksek (12) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mevcut tarama (0,85) | 26 | 0 | 12 | 0 | 12 |
+| İlk kalan içerik profili | 2 | 0 | 6 | 6 | 1 |
+| Uzun, kesintisiz eşleşmeye ayrı kredi | 2 | 0 | 7 | 5 | 1 |
+| Uzun eşleşme ve en az 20 kalan sözcük | 1 | 0 | 7 | 5 | 0 |
+| Kabul koşulu | En çok 5 | En az 13 | En az 10 | Kalanların tamamı | 0 |
+
+Sadece eşiği 0,90'a çıkarmak 14 şablon vakasını yüksek bırakırken 4
+güçlü adayı tamamen eliyor. 0,95, yüksek şablon vakası sayısını 3'e
+indiriyor fakat 12 güçlü adaydan yalnızca 3'ünü görünür bırakıyor.
+
+En temkinli deney şablon kaynaklı yüksek uyarıları 26'dan 1'e indirdi
+(%96,2 azalma); 12 güçlü adayın tümü görünür kaldı ancak 5'i incelemeye
+düştü. Şablon olarak etiketlenen holdout'ların 156 aday çiftinden 112'sinde
+kalan bölüm çok kısaydı. Sadece 6 çift doğrudan şablon kanıtı üretti ve bu
+holdout'larda diğer çiftler daha öncelikli bir inceleme sonucu gerektirdi.
+Bu nedenle azalan uyarı sayısı, başarılı şablon ayrımı anlamına gelmez.
+
+Sonuçlar 50 aday holdout'un kalibrasyon ölçümüdür; 3.879 bulgu için
+genellenemez ve LSH'nin hiç bulmadığı çiftlerin recall'ını ölçmez.
+Pilot sınıflandırma ve train destek sayımı, adaylar yeniden oynatıldıktan
+sonra yaklaşık 25 saniye sürdü. Bu süre tam tarama regresyonu ölçümü
+değildir; üretim maliyeti ve bağımsız aile doğrulaması yapılmadı.
+
+Bir sonraki denemede, test edilecek içerik alanı açıkça tanımlanmış
+verilerde bu sınırları ilk kanıt olarak kullan. Otomatik yolda ise tekrar
+sıklığının tek başına şablon ile çoğaltılmış içerik arasında ayrım
+yapmadığını test et. Belirsiz vakalar için önem politikasını değiştirerek
+veya kabul koşullarını gevşeterek bu sonucu yayına alma.

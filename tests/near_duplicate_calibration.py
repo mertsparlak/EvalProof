@@ -1,4 +1,4 @@
-"""Freeze and compare the private 50-row near-duplicate audit. Run with python -m via PYTHONPATH or from an installed checkout."""
+"""Freeze the private 50-row near-duplicate audit for offline calibration."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -75,28 +75,12 @@ def freeze(audit):
             "truncated_findings": sum(i["evidence_truncated"] for i in records)}
 
 
-def measure(audit, report):
-    cases = load_json(audit / "calibration-50.json")["records"]
-    by_target = findings_by_target(report)
+def score_panel(details):
     counts = defaultdict(Counter)
     high = Counter()
-    details = []
-    for case in cases:
-        finding = by_target.get((case["path"], case["row"]))
-        expected = case["expected"]
-        if finding is None:
-            counts[expected]["missing"] += 1
-            details.append({"id": case["id"], "expected": expected, "actual": "missing"})
-            continue
-        evidence = finding["evidence"]
-        if evidence["overlap_count"] != case["candidate_count"]:
-            raise ValueError(f"Candidate coverage drifted on calibration case {case['id']}.")
-        actual = evidence["near_duplicate_kind"]
-        counts[expected][actual] += 1
-        high[expected] += finding["severity"] in {"high", "critical"}
-        details.append({"id": case["id"], "expected": expected, "actual": actual,
-                        "severity": finding["severity"], "counts": evidence["kind_counts"],
-                        "representatives": evidence["kind_representatives"]})
+    for record in details:
+        counts[record["expected"]][record["actual"]] += 1
+        high[record["expected"]] += record.get("severity") in {"high", "critical"}
     template = counts["shared_template"]
     content = counts["content_overlap_candidate"]
     gates = {
@@ -105,24 +89,16 @@ def measure(audit, report):
         "content_candidates_at_least_10": content["content_overlap_candidate"] >= 10,
         "all_content_candidates_visible": content["content_overlap_candidate"] + content["needs_review"] == 12,
         "no_uncertain_high": high["needs_review"] == 0,
-        "all_50_findings_present": all(not c["missing"] for c in counts.values()),
+        "all_50_findings_present": len(details) == 50 and all(not c["missing"] for c in counts.values()),
     }
-    return {"transitions": counts, "high_by_expected": high, "gates": gates, "details": details}
+    return {"transitions": counts, "high_by_expected": high, "gates": gates}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audit", type=Path)
-    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    if args.report is None:
-        result = freeze(args.audit)
-    else:
-        result = measure(args.audit, load_json(args.report))
-        dump_json(args.audit / "calibration-result.json", result)
-    print(json.dumps({key: value for key, value in result.items() if key != "details"}, sort_keys=True))
-    if args.report is not None and not all(result["gates"].values()):
-        raise SystemExit(1)
+    print(json.dumps(freeze(args.audit), sort_keys=True))
 
 
 if __name__ == "__main__":
