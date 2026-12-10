@@ -160,10 +160,15 @@ def summarize_pairs(pairs, *, long_anchor, min_content_words):
 def projection_reader(path, config, requested=None):
     from evalproof.similarity import extract_target_similarity_text
 
+    for number, record in read_rows(path, requested):
+        yield number, extract_target_similarity_text(record, config)
+
+
+def read_rows(path, requested=None):
     with path.open(encoding="utf-8-sig") as stream:
         for number, line in enumerate(stream, 1):
             if requested is None or number in requested:
-                yield number, extract_target_similarity_text(json.loads(line), config)
+                yield number, json.loads(line)
 
 
 def replay(audit, config, records):
@@ -231,16 +236,81 @@ def replay(audit, config, records):
     return result
 
 
-def run(audit, cfg):
-    start = time.perf_counter()
+def load_panel(audit):
     panel = load_json(audit / "panel-455.json")
     manifest = {case["id"]: case for case in load_json(audit / "calibration-50.json")["records"]}
     if [case["id"] for case in panel] != list(manifest):
         raise ValueError("The replayed holdouts must match the complete frozen panel.")
+    for case in panel:
+        frozen = manifest[case["id"]]
+        if (frozen["row"] != case["row"] or frozen["path"] != case["path"]
+                or len(case["matches"]) != frozen["candidate_count"]
+                or max((match["score"] for match in case["matches"]), default=0) != frozen["legacy_score"]):
+            raise ValueError("Candidate replay does not match the full pinned panel.")
+    return panel, manifest
+
+
+def requested_rows(panel):
     expected = defaultdict(set)
     for case in panel:
         expected[case["path"]].add(case["row"])
         expected["train.jsonl"].update(pair["row"] for pair in case["matches"])
+    return expected
+
+
+def declared_user_text(record):
+    """The audit declares one case-sensitive user message and no scalar fields."""
+    messages = record.get("messages")
+    if not isinstance(messages, list):
+        return None
+    if any(not isinstance(msg, dict) or not isinstance(msg.get("role"), str) for msg in messages):
+        return None
+    inputs = [msg.get("content") for msg in messages if msg["role"] == "user"]
+    if len(inputs) != 1 or not isinstance(inputs[0], str) or not inputs[0].strip():
+        return None
+    return inputs[0]
+
+
+def measure_declared_user(audit, cfg):
+    from evalproof.similarity import compute_exact_jaccard, extract_shingles, extract_target_similarity_text
+
+    panel, manifest = load_panel(audit)
+    expected = requested_rows(panel)
+    projections = {}
+    equivalent = 0
+    for path, rows in sorted(expected.items()):
+        for number, record in read_rows(audit / "data" / path, rows):
+            if (user_text := declared_user_text(record)) is not None:
+                projections[path, number] = extract_shingles(user_text, cfg.similarity.shingle_size)
+                equivalent += user_text == extract_target_similarity_text(record, cfg.similarity)
+
+    pair_counts = Counter()
+    high_by_expected = Counter({row["expected"]: 0 for row in manifest.values()})
+    for case in panel:
+        holdout = projections.get((case["path"], case["row"]))
+        passes_threshold = False
+        for match in case["matches"]:
+            train = projections.get(("train.jsonl", match["row"]))
+            if holdout is None or train is None:
+                result = "unavailable"
+            else:
+                score = compute_exact_jaccard(train, holdout)
+                result = "unchanged" if round(score, 4) == match["score"] else "changed"
+                passes_threshold |= cfg.similarity.threshold <= score < 1.0
+            pair_counts[result] += 1
+        high_by_expected[manifest[case["id"]]["expected"]] += passes_threshold
+
+    # Role selection does not attest to a template boundary inside that role.
+    return {"declared": "one messages.user string; no scalar fields",
+            "rows_requested": sum(map(len, expected.values())), "rows_projected": len(projections),
+            "rows_identical_to_legacy": equivalent, "pairs": pair_counts,
+            "legacy_threshold_high_by_expected": high_by_expected, "direct_template_classification": 0}
+
+
+def run(audit, cfg):
+    start = time.perf_counter()
+    panel, manifest = load_panel(audit)
+    expected = requested_rows(panel)
     tokens = {(path, row): observe(text)
               for path, requested in sorted(expected.items())
               for row, text in projection_reader(audit / "data" / path, cfg.similarity, requested)}
@@ -258,11 +328,6 @@ def run(audit, cfg):
     results = {}
     observations = {}
     for case in panel:
-        baseline = manifest[case["id"]]
-        if (baseline["row"] != case["row"] or baseline["path"] != case["path"]
-                or len(case["matches"]) != baseline["candidate_count"]
-                or max(pair["score"] for pair in case["matches"]) != baseline["legacy_score"]):
-            raise ValueError("Candidate replay does not match the full pinned panel.")
         holdout = tokens[(case["path"], case["row"])]
         observations[case["id"]] = [
             {**pair, **pair_evidence(tokens[("train.jsonl", pair["row"])], holdout, frequent)}
@@ -291,6 +356,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audit", type=Path)
     parser.add_argument("--replay", action="store_true", help="Rebuild and verify the full 455 candidate panel.")
+    parser.add_argument("--declared-user-projection", action="store_true",
+                        help="Measure the explicit user message against the legacy score for each candidate.")
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from evalproof.config import load_config
@@ -299,6 +366,11 @@ def main():
     if args.replay:
         rows = load_json(args.audit / "calibration-50.json")["records"]
         dump_json(args.audit / "panel-455.json", replay(args.audit, cfg, rows))
+    if args.declared_user_projection:
+        result = measure_declared_user(args.audit, cfg)
+        dump_json(args.audit / "declared-user-projection.json", result)
+        print(json.dumps(result, sort_keys=True))
+        return
     result = run(args.audit, cfg)
     dump_json(args.audit / "template-experiment.json", result)
     for model in result["models"].values():

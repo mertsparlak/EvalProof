@@ -3,7 +3,7 @@ from collections import Counter
 
 from evalproof.cli import main
 from evalproof.config import Config
-from near_duplicate_calibration import RULE, findings_by_target, load_json, score_panel
+from near_duplicate_calibration import RULE, dump_json, findings_by_target, load_json, score_panel
 from near_duplicate_template_experiment import (
     CONTENT,
     MAX_CHARS,
@@ -11,6 +11,8 @@ from near_duplicate_template_experiment import (
     TEMPLATE,
     classify,
     count_training_support,
+    declared_user_text,
+    measure_declared_user,
     observe,
     pair_evidence,
     replay,
@@ -94,8 +96,14 @@ def test_lower_severity_alone_cannot_pass_calibration():
 def test_replay_uses_the_same_scores_as_the_unmodified_scanner(tmp_path):
     root = tmp_path / "data"
     root.mkdir()
-    (root / "train.jsonl").write_text(json.dumps({"prompt": STORY}) + "\n", encoding="utf-8")
-    (root / "test.jsonl").write_text(json.dumps({"prompt": STORY + " Look again."}) + "\n", encoding="utf-8")
+
+    def write_chat(path, system, user):
+        row = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user},
+                            {"role": "assistant", "content": "Response omitted."}]}
+        (root / path).write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    write_chat("train.jsonl", "Archive catalog instructions.", STORY)
+    write_chat("test.jsonl", "Use the museum exhibit guide.", STORY + " Look again.")
     (root / "validation.jsonl").write_text("", encoding="utf-8")
     report = tmp_path / "near-report.json"
     assert main(["scan", str(root), "--rules", RULE, "--json", "--output", str(report)]) == 1
@@ -105,3 +113,16 @@ def test_replay_uses_the_same_scores_as_the_unmodified_scanner(tmp_path):
     result = replay(tmp_path, Config(), [record])
     assert result == [{"id": 1, "path": "test.jsonl", "row": 1,
                        "matches": [{"row": 1, "score": evidence["similarity_score"]}]}]
+    dump_json(tmp_path / "panel-455.json", result)
+    dump_json(tmp_path / "calibration-50.json", {"records": [{**record, "expected": CONTENT}]})
+    measured = measure_declared_user(tmp_path, Config())
+    assert measured["rows_identical_to_legacy"] == 2
+    assert measured["pairs"] == {"unchanged": 1}
+    assert measured["legacy_threshold_high_by_expected"] == {CONTENT: 1}
+    assert measured["direct_template_classification"] == 0
+
+
+def test_declared_user_projection_does_not_infer_an_input_from_another_field():
+    assert declared_user_text({"prompt": STORY}) is None
+    assert declared_user_text({"messages": [{"role": "system", "content": STORY}]}) is None
+    assert declared_user_text({"messages": [{"role": "user", "content": STORY}] * 2}) is None

@@ -141,3 +141,35 @@ verilerde bu sınırları ilk kanıt olarak kullan. Otomatik yolda ise tekrar
 sıklığının tek başına şablon ile çoğaltılmış içerik arasında ayrım
 yapmadığını test et. Belirsiz vakalar için önem politikasını değiştirerek
 veya kabul koşullarını gevşeterek bu sonucu yayına alma.
+
+### Explicit Model Input Follow-Up
+
+Aynı 50 holdout ve 455 eşleşme, yalnızca açık `messages` listesindeki
+tek `user` mesajının `content` alanıyla tekrar ölçüldü. Audit'teki 473
+benzersiz kayıt (50 holdout ve 423 train satırı) bu yapıyı sağlıyor.
+`system` ve `assistant` ayrı mesajlar; mevcut tarama zaten ikisini de
+dışarıda bırakıyor. Arşivdeki kayıt ve metadata yapısı, `user` mesajının
+içine gömülen şablon ile değişken metin için ayrı bir alan ya da konum
+beyan etmiyor. Kaynak kimlikleri ve hash'ler bu sınırı göstermiyor.
+
+| Kontrol | Sonuç |
+| --- | ---: |
+| Mevcut taramayla aynı metin projeksiyonu | 473/473 |
+| Mevcut taramayla aynı çift Jaccard skoru | 455/455 |
+| Mevcut eşikte yüksek kalan şablon vakaları | 26/26 |
+| Mevcut eşikte yüksek kalan güçlü adaylar | 12/12 |
+| Mevcut eşikte yüksek kalan belirsiz vakalar | 12/12 |
+| Doğrudan şablon olarak ayrılan holdout | 0/26 |
+
+Kabul koşulları geçilmedi; ürün opt-in seçeneği eklenmedi. Bu deney
+yalnızca açık rol seçiminin bu arşivde ek ayırma sağlamadığını gösterir.
+Gerçek şablon ve değişken girdiyi ayrı saklayan bir kaynak, bu yaklaşımı
+ölçmek için gerekli yeni kanıttır. Girdi sınırını eşiklere veya örnek
+etiketlerine bakarak sonradan tahmin etmek bu deneyin yerini tutmaz.
+
+```powershell
+python -B tests/near_duplicate_template_experiment.py $audit --declared-user-projection
+```
+
+Komut, doğrulanmış `panel-455.json` üzerinden çalışır ve toplu ölçümleri
+`declared-user-projection.json` olarak yerel inceleme dizinine yazar.
