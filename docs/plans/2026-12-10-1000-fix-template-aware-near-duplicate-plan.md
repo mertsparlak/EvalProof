@@ -278,3 +278,49 @@ gerçek sızıntı sayısı değildir; ortak demonstrasyonlar tam skorları
 Karar: opt-in ve mevcut varsayılanlar korunur. Daha geniş kullanımdan
 önce, açıkça beyan edilen girdi alanından aday üretimi ve yakın
 problem varyantlarının incelemede kalması ayrı doğrulanmalıdır.
+
+### Declared-Input Candidate Experiment
+
+Aynı sabit GSM8K train/test dosyalarıyla, tam prompt yerine sadece
+`question` alanı mevcut MinHash/LSH motoruna verildi. 64 imza, 16 bant ve
+100 üyelik bucket sınırı değişmedi. Tam karakter trigram Jaccard
+referansı, aynı 9.856.887 splitler arası çift üzerinde aday motorundan
+bağımsız hesaplandı. Referans ve aday akışında birebir shingle setleri
+yakın tekrar olarak sayılmadı.
+
+| Soru Jaccard eşiği | Tüm-çift referansı | LSH çiftleri | Bilinen dört varyant (LSH) |
+| --- | ---: | ---: | ---: |
+| 0,85 | 0 | 0 | 0 |
+| 0,75 | 3 | 3 | 3 |
+| 0,65 | 4 | 4 | 4 |
+| 0,60 | 4 | 4 | 4 |
+| 0,55 | 6 | 5 | 4 |
+
+0,65'teki dört çift üç test satırına karşılık geliyor. Dördünün mevcut
+sınıflandırma sonucu `needs_review`; içerik tekrarı veya yüksek önem
+olarak sunulmadı. 0,65'te başka aday olmadığı için ek ilgisiz uyarı
+görülmedi. 0,65 tek başına tekrar çalıştırıldığında aynı dört eşleşme
+çıktı. Girdiye dayalı MinHash/LSH deneyi yaklaşık 2,6 saniye sürdü;
+önceki uzun prompt taramasındaki 110 yerine 8 büyük bucket atlandı.
+Bu süre rapor yazımı dahil tam taramayla doğrudan karşılaştırılmaz.
+0,55'teki iki ek referans çifti de elle okundu. Biri farklı
+nesnelerle aynı basit toplama/çıkarma kurgusunu kullanıyordu ve LSH'den
+geçmedi. Diğeri gruplardaki kişi sayılarını toplama kurgusunu ortak
+kullanıyordu; LSH'den geçti ama önceki few-shot taramasında zaten
+`needs_review` olarak görünüyordu.
+
+Bu deney, önceki GSM8K incelemesinde bulunan dört adayı geri kazanmaya
+yönelik aynı veri üzerinde doğrulamadır. 0,65 bağımsız bir precision
+veya recall sonucu değildir; bu eşikten daha düşük skorlu semantik
+benzerlikler hâlâ kaçabilir. Mevcut opt-in taramasının davranışı
+değiştirilmedi. Bu yol ürüne alınırsa, tam prompt adaylarını başka
+bir ölçüm olmadan kaldırmak yerine ayrı ve açık bir inceleme kanalı
+olarak sınanmalıdır.
+
+Tekrar çalıştırmak için [deney aracı](../../tests/gsm8k_candidate_audit.py)
+orijinal iki JSONL dosyasının SHA-256 özetini doğrular ve rapora yalnızca
+satır konumlarını, skorları ve toplu sayıları yazar:
+
+```powershell
+python -B tests/gsm8k_candidate_audit.py $source --output $auditReport
+```
