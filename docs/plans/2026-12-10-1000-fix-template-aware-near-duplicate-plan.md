@@ -419,3 +419,54 @@ soru referansını, gerçek CLI bulgularını ve eski raporu karşılaştırır.
 ```powershell
 python -B tests/aqua_structured_candidate_audit.py $source --baseline $baseline --output $auditReport
 ```
+
+### Non-Math Native Split Check: ARC-Easy
+
+[ARC-Easy](https://huggingface.co/datasets/allenai/ai2_arc/tree/210d026faf9955653af8916fad021475a3f00453/ARC-Easy)
+fen bilimleri veri setinin 2.251 orijinal train ve 2.376 orijinal test
+kaydının tamamı kullanıldı. Soru metni değiştirilmedi; seçenek etiketi ve
+metni özgün sırası korunarak ikinci alana yazıldı. Cevap anahtarı
+tarayıcıya verilmedi, yalnızca elle incelemede kullanıldı. Eşik 0,65 ve
+12 ortak anlatım sözcüğü koşulu değiştirilmedi.
+
+Tam soru Jaccard referansı 5.348.376 çift üzerinde hesaplandı.
+0,65 ve üstündeki 71 çiftin tamamı LSH akışına ulaştı. Büyük bucket
+atlanmadı ve gözlemlenebilir satırlar eksiksiz indekslendi. Bu 71 çiftin
+15'i inceleme bulgusu oldu, 54'ü ortak bağlam koşulunda elendi ve ikisi
+soru ile sıralı seçenekler birebir aynı olduğu için near taramasından
+çıkarıldı. Son iki çifti ayrı `contamination.split_input_overlap`
+taraması doğruladı.
+
+| İnceleme kümesi | Aynı soru veya yakın yeniden yazım | Anlamlı varyant | Farklı soru |
+| --- | ---: | ---: | ---: |
+| Raporlanan çiftlerin tamamı (15) | 10 | 1 | 4 |
+| Bağlam filtresinde elenenlerin tamamı (54) | 17 | 16 | 21 |
+| 0,55–0,65 aralığındaki 86 çiftten seed 42 örneklemi (30) | 6 | 6 | 18 |
+
+Raporlanan dört ilgisiz çift aynı pasajı kullanıyor fakat farklı bir
+şeyi soruyor. Örneğin train 1.056 / test 271 aynı insan vücudu
+girişini paylaşırken biri üreme organlarını, diğeri boşaltım
+sisteminin işlevini soruyor. İncelemeye değer varyant dahil isabet 11/15
+(%73,3); yalnız aynı sorular sayılırsa 10/15.
+
+Kısa sorular bağlam filtresinin zayıf noktası. Train 193 / test 462
+aynı güneş ışığı sorusunu farklı seçeneklerle soruyor. Soru Jaccard
+skoru 1,00 olmasına rağmen 12 sözcük koşulunu geçmiyor. Eşik altındaki
+örneklerden train 2.014 / test 1.843, havaya atılan topun hangi kuvvetle
+yere döndüğünü iki farklı yazımla soruyor (skor yaklaşık 0,625).
+Eşik altı sayılar rastgele örnekleme aittir; tüm veri setindeki
+semantik tekrar sayısı olarak genellenemez.
+
+Karar: bu gözlem yeni bir eşik veya davranış değişikliği açmaz; özellik
+opt-in kalır. Sonraki doğrulamada kısa, özgül soru tekrarları ile ortak
+pasaj altında farklı hedef soruları birbirinden ayırmak gerekir.
+
+[Deney aracı](../../tests/arc_easy_declared_input_audit.py), yukarıdaki
+revision'dan alınan Parquet dosyalarını doğrular ve yerelde sadece
+satır numarası, kanıt skorları ve inceleme etiketlerini yazar.
+`$source`, kaynak dosyaların `train.parquet` ve `test.parquet` olarak
+bulunduğu dizindir. Koşu, mevcut Parquet opsiyonel bağımlılığını gerektirir.
+
+```powershell
+python -B tests/arc_easy_declared_input_audit.py $source --output $auditReport
+```
