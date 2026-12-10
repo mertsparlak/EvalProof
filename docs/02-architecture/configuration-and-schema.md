@@ -101,6 +101,7 @@ Schema field types:
 - `similarity.focus_roles`: list of strings
 - `similarity.focus_fields`: list of strings
 - `similarity.template_aware`: boolean
+- `similarity.declared_input_candidates`: boolean
 
 Allowed severity strings are `critical`, `high`, `medium`, and `low`.
 
@@ -240,6 +241,38 @@ alone if variable context, options, or other fields also form the example
 input. The scanner does not infer an input field or strip an inline prompt
 based on formatting. Unverifiable inputs produce review findings; a passing
 CI exit code does not imply that the template-aware coverage was complete.
+
+Default `similarity.declared_input_candidates` is `false`. This separate
+experimental profile uses declared question text for cross-split candidate
+retrieval instead of rendered prompt text. It applies only to
+`contamination.train_eval_near_duplicate`. Use either this profile or
+`template_aware` in a scan, not both; enabling both is invalid configuration.
+To compare both modes, run two scans.
+
+```yaml
+similarity:
+  declared_input_candidates: true
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      fields: [question, choices_text]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      fields: [question, choices_text]
+```
+
+Declare one ordered scalar string field for question text, or two with
+choices as the second string. For a multiple-choice dataset, provide the
+choices as text in their input order; arrays are not implicitly converted.
+Do not omit per-example context that belongs in the question. Missing,
+non-string, blank, or oversized values are not substituted with rendered
+text. This profile fixes character trigrams, 64 hashes, 16 bands and a
+0.65 question threshold; the ordinary rendered-text settings still apply
+to the other near-duplicate rules.
 
 The similarity configuration applies only to near-duplicate rules. Exact-overlap rules do not use MinHash or LSH.
 

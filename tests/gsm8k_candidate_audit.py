@@ -57,7 +57,7 @@ def retrieve(inputs, threshold):
     }
 
 
-def exhaustive(inputs, threshold):
+def exhaustive(inputs, threshold, *, include_equal=False):
     """Exact reference for the declared field, with no candidate or bucket limit."""
     start = perf_counter()
     vocabulary = {}
@@ -83,6 +83,8 @@ def exhaustive(inputs, threshold):
             union = train_len + test_len - common
             if not union or common == union:
                 same_shingles += bool(union)
+                if union and include_equal:
+                    pairs[train, test] = 1.0
                 continue
             if common >= threshold * union:
                 pairs[train, test] = common / union

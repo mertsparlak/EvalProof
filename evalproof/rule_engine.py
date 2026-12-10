@@ -21,8 +21,12 @@ class ScanContext:
     diagnostics: List[Diagnostic] = field(default_factory=list)
     rule_coverage: Dict[str, Any] = field(default_factory=dict)
 
-    def iter_near_duplicates(self, rule_id, source_roles, target_roles):
-        index = self.project_index.similarity_index
+    def iter_near_duplicates(self, rule_id, source_roles, target_roles, *, index=None,
+                             threshold=None, exclude_exact=True):
+        if index is None:
+            index = self.project_index.similarity_index
+        if threshold is None:
+            threshold = self.config.similarity.threshold
         counts = Counter(item["metadata"]["path"] for item in index.items.values())
         artifacts = self.project_index.get_artifact_coverage([])
         source = [a["path"] for a in artifacts if not source_roles.isdisjoint(a["roles"])]
@@ -30,7 +34,7 @@ class ScanContext:
         facts = {
             "source_artifacts": source, "target_artifacts": target,
             "indexed_rows": {path: counts[path] for path in sorted(set(source + target))},
-            "threshold": self.config.similarity.threshold, "method": "minhash_lsh_exact_jaccard",
+            "threshold": threshold, "method": "minhash_lsh_exact_jaccard",
         }
         self.rule_coverage[rule_id] = facts
         if not sum(counts[p] for p in source) or not sum(counts[p] for p in target):
@@ -43,7 +47,7 @@ class ScanContext:
             facts.update(status="not_applicable", reason="fewer_than_two_rows")
             return
         coverage = PairCoverage()
-        yield from index.iter_pairs(self.config.similarity.threshold, coverage, source_roles, target_roles, exclude_exact=True)
+        yield from index.iter_pairs(threshold, coverage, source_roles, target_roles, exclude_exact=exclude_exact)
         incomplete = [a["path"] for a in artifacts if a["path"] in facts["indexed_rows"]
                       and (a["index_status"] != "indexed" or (a["rows_indexed"] or 0) != counts[a["path"]])]
         facts.update(

@@ -234,6 +234,9 @@ def run_scan(args: argparse.Namespace, progress=None) -> int:
         project_idx = ProjectIndex(
             cfg, scan_root=scan_root, retain_row_data=retain_row_data,
             observe_cross_split_inputs=CROSS_SPLIT_NEAR_RULE in active_rule_ids,
+            index_rendered_similarity=not cfg.similarity.declared_input_candidates or bool(
+                (SIMILARITY_RULES - {CROSS_SPLIT_NEAR_RULE}).intersection(active_rule_ids)
+            ),
         )
         if progress is None:
             project_idx.build(list(artifacts_map.values()))

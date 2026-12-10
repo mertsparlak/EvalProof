@@ -23,6 +23,7 @@ except ImportError:
 from evalproof.artifact import Artifact
 from evalproof.parquet import iter_parquet_rows, OptionalDependencyMissing, UnsupportedParquetSchema, ParquetReadError
 from evalproof.config import Config, ConfigError, resolve_provenance_source
+from evalproof.declared_input_similarity import DeclaredInput, MAX_OBSERVATION_UNITS, observe_declared_input
 from evalproof.dataset_card import read_dataset_card
 from evalproof.dataset_input import hash_value, input_identity, value_at
 from evalproof.finding import Diagnostic, DiagnosticSeverity, DiagnosticCode, canonical_json_dumps
@@ -308,10 +309,12 @@ def extract_target_values(row_data: Any, aliases: List[str]) -> Optional[Tuple[s
 
 class ProjectIndex:
     def __init__(self, config: Config, scan_root: Optional[str] = None, retain_row_data: bool = True,
-                 observe_cross_split_inputs: bool = True):
+                 observe_cross_split_inputs: bool = True, index_rendered_similarity: bool = True):
         self.config = config
         self.scan_root = scan_root
         self.retain_row_data = retain_row_data
+        self._index_rendered_similarity = index_rendered_similarity
+        self._index_declared_similarity = observe_cross_split_inputs and config.similarity.declared_input_candidates
         self.artifacts_by_path: Dict[str, Artifact] = {}
         self.artifacts_by_role: Dict[str, List[Artifact]] = {}
         self.rows_by_artifact: Dict[str, List[RowRecord]] = {}
@@ -323,6 +326,14 @@ class ProjectIndex:
         self.template_inputs: dict[str, InputObservation] = {}
         self.template_input_budget_exhausted = False
         self._template_input_units = 0
+        self._declared_fields = {
+            path: selection.fields for path, selection in self.input_selections.items()
+            if len(selection.fields) in (1, 2) and selection.message_field is None
+        } if self._index_declared_similarity else {}
+        self.declared_input_similarity_index = None
+        self.declared_similarity_inputs: dict[str, DeclaredInput] = {}
+        self.declared_input_budget_exhausted = False
+        self._declared_input_units = 0
         self.input_hashes: Dict[str, List[Tuple[int, str]]] = {}
         self.input_exclusions: Dict[str, Counter] = {}
         self.group_fields = {a.path: a.group_field for a in config.artifacts if a.group_field is not None}
@@ -359,6 +370,12 @@ class ProjectIndex:
         self.template_inputs.clear()
         self.template_input_budget_exhausted = False
         self._template_input_units = 0
+        self.declared_input_similarity_index = (
+            SimilarityIndex(store_text=False) if self._index_declared_similarity else None
+        )
+        self.declared_similarity_inputs.clear()
+        self.declared_input_budget_exhausted = False
+        self._declared_input_units = 0
         self.eval_metadata.clear()
         self.eval_metadata_locations.clear()
         self.encoding_issues.clear()
@@ -1063,8 +1080,13 @@ class ProjectIndex:
         """Index dataset row text into Similarity Engine for near-duplicate checks."""
         if not self.config.similarity.enabled:
             return
-        row_str = extract_target_similarity_text(row_data, self.config.similarity)
         item_id = f"{art.path}:row:{row_num}"
+        fields = self._declared_fields.get(art.path)
+        if self.declared_input_similarity_index is not None and fields and isinstance(row_data, dict):
+            self._index_declared_row(art, row_num, row_data, item_id, fields)
+        if not self._index_rendered_similarity:
+            return
+        row_str = extract_target_similarity_text(row_data, self.config.similarity)
         field = self._template_fields.get(art.path)
         if field is not None and not self.template_input_budget_exhausted and isinstance(row_data, dict):
             observation = observe_input(row_str, row_data.get(field))
@@ -1086,6 +1108,26 @@ class ProjectIndex:
                 "exact_hash": r_hash,
                 "similarity_discriminator": compute_similarity_discriminator(row_data),
             },
+        )
+
+    def _index_declared_row(self, art, row_num, row_data, item_id, fields):
+        values = [row_data.get(field) for field in fields]
+        if any(value is None for value in values):
+            return
+        observation = observe_declared_input(*values)
+        if observation is None:
+            return
+        self._declared_input_units += observation.size
+        if self._declared_input_units > MAX_OBSERVATION_UNITS:
+            # Discard the entire optional index so traversal order cannot affect partial results.
+            self.declared_input_similarity_index = None
+            self.declared_similarity_inputs.clear()
+            self.declared_input_budget_exhausted = True
+            return
+        self.declared_similarity_inputs[item_id] = observation
+        self.declared_input_similarity_index.add_item(
+            item_id, observation.question,
+            {"path": art.path, "row_number": row_num, "roles": list(art.roles)},
         )
 
     def _check_answer_extraction(self, art: Artifact, row_num: int, row_data: Any):

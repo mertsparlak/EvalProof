@@ -375,3 +375,47 @@ Komut önce JSON raporu yazar, ardından yayın koşulu geçilmediyse 1 döner.
 ```powershell
 python -B tests/aqua_input_candidate_audit.py $source --output $auditReport
 ```
+
+### Separate Question, Choice and Math Evidence
+
+Aynı AQuA-RAT örnekleminde 0,65 sabit tutuldu; adaylar bu kez yalnızca
+soru gövdesinden üretildi. Seçenek benzerliği, seçenek metninin birebir
+eşliği ve sayı/operatör farkı ayrı kanıtlar olarak raporlandı. Eşiği geçen
+adayda en az 12 sıralı ortak anlatım sözcüğü arandı. Bu ölçüm, farklı
+matematiksel ifadeleri aynı kabul etmez ve denklem çözmez.
+
+Orijinal 39 çiftin etiketleri korundu. Yeni soru referansında ilk kez
+görülen dokuz çift de elle okundu; karşılaştırma etiketlenmiş 48 çiftin
+birleşiminde yapıldı. 39 eşik üstü soru adayının tamamı LSH'den geçti,
+ancak 12'si ortak bağlam koşulunu sağlamadı.
+
+| Ölçüm | Birleşik girdi | Ayrı kanıt |
+| --- | ---: | ---: |
+| İncelemeye değer bildirilen çift | 17 | 24 |
+| İlgisiz uyarı | 6 | 3 |
+| Kaçan ilgili çift | 10 | 3 |
+| Çift düzeyinde isabet | %73,9 | %88,9 |
+
+İlk 39 çift tek başına ele alındığında kaçan ilgili çift sayısı 9'dan
+2'ye düştü. Genişletilmiş kümede kalan üç kaçağın ikisinde soru skoru
+0,65'in altındaydı; biri yeterli ortak anlatım sözcüğü içermiyordu.
+Eşik üstündeki 25 ilgili referans çifti içinde 24'ü raporlandı (%96).
+Kalan üç ilgisiz uyarı, benzer yönerge veya yüzde anlatımına rağmen
+farklı ifadeler ya da farklı hedef değişkenler içeriyordu. Bu yüzden
+bulgular kesin sızıntı olarak değil, inceleme gerektiren benzerlik olarak
+sunulur.
+
+Kabul koşulları geçildi. [Ayrı opt-in](../02-architecture/configuration-and-schema.md#similarity-defaults)
+yalnızca cross-split near-duplicate kuralı için etkinleştirildi.
+Mevcut şablon modu ve varsayılan tarama değişmedi. GSM8K'nın orijinal
+split'leriyle ek kontrol, önceki dört varyantın tamamını üç inceleme
+bulgusunda ve ek eşleşme olmadan geri verdi. AQuA-RAT sonucu aynı veri
+üzerinde yöntem karşılaştırmasıdır; bağımsız eşik genelleme çalışması değildir.
+
+[Yeniden üretim aracı](../../tests/aqua_structured_candidate_audit.py) tam
+soru referansını, gerçek CLI bulgularını ve eski raporu karşılaştırır.
+`$baseline`, önceki komutun koşul geçmese de yazdığı JSON rapordur:
+
+```powershell
+python -B tests/aqua_structured_candidate_audit.py $source --baseline $baseline --output $auditReport
+```

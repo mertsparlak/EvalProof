@@ -86,6 +86,23 @@ still apply; the medium classifications do not fail default CI. See the
 [JSON report](../05-cli-and-reports/json-report.md#rule-execution-coverage)
 for per-category evidence and partial coverage.
 
+#### Declared Question Opt-In
+
+The independent [declared-question profile](../02-architecture/configuration-and-schema.md#similarity-defaults)
+replaces rendered-prompt candidate retrieval for this rule only. A
+question candidate needs character-trigram Jaccard of at least 0.65 and
+at least 12 ordered shared prose words. Numbers, operators and single-letter
+tokens are not prose evidence. Identical declared inputs (question and
+ordered choice text) are skipped; an identical question with different
+choices can still be reviewed.
+
+Choice similarity and lexical math differences are separate evidence;
+neither is used as an assertion of mathematical equivalence. A retained
+match always produces `needs_review` at `medium` severity and `heuristic`
+confidence by default, subject to the existing severity override policy.
+See [report coverage](../05-cli-and-reports/json-report.md#rule-execution-coverage)
+for excluded candidates and incomplete input observations.
+
 ### `contamination.duplicate_eval_sample`
 
 Detects duplicate normalized records within evaluation or benchmark datasets.

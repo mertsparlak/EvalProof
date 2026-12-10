@@ -281,6 +281,25 @@ primary evidence row; `highest_similarity_match` separately binds the overall
 highest Jaccard to its own row. Report evidence never includes prompt or
 payload text. When opt-in is disabled these fields are absent.
 
+For the separate declared-question profile, `method` is
+`declared_question_v1`. Ordinary coverage keys describe the question
+index, not rendered prompts. `reported_pairs` counts review candidates
+before evidence truncation; `rejected_pairs` counts exact declared inputs
+and insufficient-context candidates separately. If the observation budget
+is exhausted, coverage is `partial` with reason
+`input_observation_budget_exhausted`; no partial subset is scored.
+
+Its findings add `candidate_source: declared_question`,
+`near_duplicate_kind: needs_review` and `method_version`.
+`similarity_score` gives the primary training row's question Jaccard,
+which can be 1.0 when the question is unchanged but the choices differ.
+Each bounded training match supplies its own question score,
+`matched_prose_words`, `options_score`, `options_equal`, and
+`math_difference` (`no_tokens`, `unchanged`, `value_change`, or
+`operator_change`). Choice fields are null when not declared. The math
+indicator describes lexical token differences, not solved equations.
+Questions, choices and mathematical tokens are not emitted.
+
 ## Design Decisions
 
 - JSON is the required MVP machine-readable report format.

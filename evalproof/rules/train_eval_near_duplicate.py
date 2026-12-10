@@ -3,6 +3,7 @@
 from collections import Counter
 from typing import Any, Dict, List, Set, Tuple
 
+from evalproof import declared_input_similarity
 from evalproof.finding import Confidence, Finding, Location, Severity
 from evalproof.rule_engine import Rule, ScanContext
 from evalproof.rules._evidence import add_bounded_sample
@@ -86,6 +87,8 @@ class TrainEvalNearDuplicateRule(Rule):
     def evaluate(self, ctx: ScanContext) -> List[Finding]:
         if not ctx.config.similarity.enabled:
             return []
+        if ctx.config.similarity.declared_input_candidates:
+            return self._evaluate_declared_inputs(ctx)
 
         threshold = ctx.config.similarity.threshold
         train_roles = {"training_dataset"}
@@ -231,4 +234,77 @@ class TrainEvalNearDuplicateRule(Rule):
                 )
             )
 
+        return findings
+
+    def _evaluate_declared_inputs(self, ctx: ScanContext) -> List[Finding]:
+        index = ctx.project_index
+        question_index = index.declared_input_similarity_index
+        threshold = declared_input_similarity.THRESHOLD
+        if question_index is None:
+            exhausted = index.declared_input_budget_exhausted
+            ctx.rule_coverage[self.id] = {
+                "method": declared_input_similarity.VERSION, "threshold": threshold,
+                "status": "partial" if exhausted else "not_applicable",
+                "reason": "input_observation_budget_exhausted" if exhausted else "no_declared_input_index",
+            }
+            return []
+        groups = {}
+        rejected = Counter()
+        train_roles = {"training_dataset"}
+        eval_roles = {"evaluation_dataset", "benchmark_dataset"}
+        pairs = ctx.iter_near_duplicates(
+            self.id, train_roles, eval_roles, index=question_index, threshold=threshold, exclude_exact=False,
+        )
+        for pair in pairs:
+            source, target = pair.metadata["source_metadata"], pair.metadata["target_metadata"]
+            src_id, tgt_id = pair.source_id, pair.target_id
+            if train_roles.isdisjoint(source["roles"]) or eval_roles.isdisjoint(target["roles"]):
+                if train_roles.isdisjoint(target["roles"]) or eval_roles.isdisjoint(source["roles"]):
+                    continue
+                source, target = target, source
+                src_id, tgt_id = tgt_id, src_id
+            if source["path"] == target["path"]:
+                continue
+            decision, evidence = declared_input_similarity.assess_declared_pair(
+                index.declared_similarity_inputs[src_id], index.declared_similarity_inputs[tgt_id],
+            )
+            if decision != "review":
+                rejected[decision] += 1
+                continue
+            key = target["path"], target["row_number"]
+            group = groups.setdefault(key, {"count": 0, "matches": []})
+            group["count"] += 1
+            add_bounded_sample(group["matches"], {
+                "path": source["path"], "row": source["row_number"],
+                "similarity_score": round(pair.jaccard_similarity, 4), **evidence,
+            }, _score_key)
+
+        ctx.rule_coverage[self.id].update(
+            method=declared_input_similarity.VERSION,
+            rejected_pairs=dict(sorted(rejected.items())),
+            reported_pairs=sum(group["count"] for group in groups.values()),
+        )
+        findings = []
+        for (path, row), group in sorted(groups.items()):
+            matches = group["matches"]
+            primary = matches[0]
+            count = group["count"]
+            findings.append(Finding(
+                rule_id=self.id, severity=Severity.MEDIUM.value, confidence=Confidence.HEURISTIC.value,
+                title="Declared question overlap needs review",
+                message=f"Declared question in '{path}' (row {row}) resembles {count} training question(s).",
+                impact="Similar questions can be reused across splits even when answer choices or values differ.",
+                recommendation="Inspect the source questions, choices, and math before treating them as duplicates.",
+                locations=[Location(role="target", path=path, row=row),
+                           Location(role="source", path=primary["path"], row=primary["row"])],
+                evidence={
+                    "evaluation_artifact": path, "evaluation_row": row,
+                    "training_artifact": primary["path"], "training_row": primary["row"],
+                    "candidate_source": "declared_question", "near_duplicate_kind": "needs_review",
+                    "method_version": declared_input_similarity.VERSION,
+                    "configured_threshold": threshold, "similarity_score": primary["similarity_score"],
+                    "overlap_count": count, "matched_training_records": matches,
+                    "evidence_truncated": count > len(matches),
+                },
+            ))
         return findings

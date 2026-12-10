@@ -169,6 +169,11 @@ the [experimental template-aware profile](docs/02-architecture/configuration-and
 can label a train/eval near match as input overlap, shared template, or needing
 review. It is off by default and does not change candidate discovery.
 
+The separate [declared-question profile](docs/02-architecture/configuration-and-schema.md#similarity-defaults)
+retrieves cross-split candidates from a declared question field and reports
+choice and math differences separately. It is also off by default and
+produces review findings rather than automatic leakage claims.
+
 Trust and safety checks:
 
 - `contamination.rag_answer_leakage`

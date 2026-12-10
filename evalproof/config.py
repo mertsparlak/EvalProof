@@ -180,6 +180,7 @@ class SimilarityConfig:
     focus_roles: List[str] = field(default_factory=lambda: ["user"])
     focus_fields: List[str] = field(default_factory=lambda: ["prompt", "input", "query", "user", "user_message"])
     template_aware: bool = False
+    declared_input_candidates: bool = False
 
 
 @dataclass
@@ -568,7 +569,7 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             raise ConfigError("'similarity' must be an object.")
         for key in sim_data:
             if key not in {"enabled", "shingle_size", "num_hashes", "bands", "threshold", "focus_roles", "focus_fields",
-                           "template_aware"}:
+                           "template_aware", "declared_input_candidates"}:
                 raise ConfigError(f"Invalid key under 'similarity': '{key}'.")
 
         if "enabled" in sim_data:
@@ -582,6 +583,14 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(val, bool):
                 raise ConfigError("'similarity.template_aware' must be a boolean.")
             cfg.similarity.template_aware = val
+
+        if "declared_input_candidates" in sim_data:
+            val = sim_data["declared_input_candidates"]
+            if not isinstance(val, bool):
+                raise ConfigError("'similarity.declared_input_candidates' must be a boolean.")
+            cfg.similarity.declared_input_candidates = val
+        if cfg.similarity.template_aware and cfg.similarity.declared_input_candidates:
+            raise ConfigError("Choose either 'similarity.template_aware' or 'similarity.declared_input_candidates'.")
 
         if "shingle_size" in sim_data:
             val = sim_data["shingle_size"]
