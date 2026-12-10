@@ -224,3 +224,57 @@ python -B tests/public_template_calibration.py $source --output $calibrationRepo
 Bu sonuç yalnızca [açık girdi alanı sınıflandırmasını](../02-architecture/configuration-and-schema.md#similarity-defaults)
 opt-in olarak açar. Gömülü şablonları otomatik ayıklama, özel arşiv
 üzerinde başarı veya varsayılan CI politikasını değiştirme kararı içermez.
+
+### Independent Native-Split Audit
+
+[GSM8K](https://github.com/openai/grade-school-math/tree/3101c7d5072418e28b9008a6636bde82a006892c)
+üzerinde 7.473 orijinal train ve 1.319 orijinal test kaydı kullanıldı.
+Split ataması ve soru metinleri değiştirilmedi; kontrollü tekrar eklenmedi.
+Hedef soru `model_input.fields: [question]` olarak beyan edildi.
+İki yayımlanmış render kullanıldı: [kısa soru-cevap şablonu](https://github.com/EleutherAI/lm-evaluation-harness/blob/f50cdef2834b9df0abc6cf3fdc1f52a5987aaad6/lm_eval/tasks/gsm8k/gsm8k.yaml)
+zero-shot olarak ve [sekiz sabit demonstrasyonlu şablon](https://github.com/EleutherAI/lm-evaluation-harness/blob/f50cdef2834b9df0abc6cf3fdc1f52a5987aaad6/lm_eval/tasks/gsm8k/gsm8k-cot-llama.yaml)
+olduğu gibi. Demonstrasyonlar yalnızca sabit prompt parçasıdır, split
+satırlarına eklenmemiştir.
+
+| Render | Holdout bulgusu | Raporlanan çift | Opt-in grup sonucu | Kapsam |
+| --- | ---: | ---: | --- | --- |
+| Kısa | 0 | 0 | Yok | Kısmi; 13 bucket atlandı |
+| Sekiz demonstrasyonlu | 537 | 11.615 | 532 şablon, 5 inceleme, 0 içerik adayı | Kısmi; 110 bucket atlandı |
+
+Opt-in açılıp kapatıldığında aday çiftler ve etkilenen holdout grupları
+birebir aynı kaldı. Uzun render, eski modda exit 1, opt-in modda exit 0
+verdi. Tek yerel koşuda uzun render süresi 20,13 saniyeden 28,44 saniyeye
+çıktı; bu bir performans garantisi değildir.
+
+Seed 42 ile tam taramada rastgele seçilen 50 şablon temsilcisi ve 5
+inceleme grubunun tüm temsilcileri kaynak sorular üzerinden okundu.
+Şablon grubunda 48 çift farklı problemlerdi; 2 çift aynı problem iskeletini
+farklı değerler veya hedef birimle kullanıyordu (satırlar train 1.071/test 19
+ve train 2.102/test 236). Birebir kopya görülmedi. İnceleme grubundaki
+5 çiftin 3'ü benzer problem kurguları, 2'si farklı problemlerdi. Bu
+inceleme temsilci çiftleri kapsar, gruplardaki tüm eşleşmeleri kapsamaz.
+
+MinHash kullanılmadan 9.856.887 train/test çifti karşılaştırıldı. Girdi
+metninde birebir eşleşme ve karakter trigram Jaccard `>= 0.80` çifti yoktu.
+İnceleme eşiği 0,65'e indirilince dört yakın soru varyantı ortaya çıktı.
+Dördünün de sabit demonstrasyonlu tam prompt skoru 0,85'in üstündeydi
+ve dördü de aday akışından kayboldu:
+
+| Train / test satırı | Soru benzerliği | Tam prompt benzerliği | Gözlenen ilişki |
+| --- | ---: | ---: | --- |
+| 21 / 633 | 0,78344 | 0,96165 | Pul sorusu; aynı kurgu, farklı sayılar |
+| 5.163 / 603 | 0,77778 | 0,97692 | Hız ve ek seyahat süresi; farklı araç ve değerler |
+| 1.315 / 603 | 0,76147 | 0,97389 | Hız ve ek seyahat süresi; farklı araç ve değerler |
+| 3.727 / 825 | 0,66935 | 0,96809 | Evcil hayvan maması; aynı kurgu, farklı değerler |
+
+Bu dört çiftte 15 veya 16 ortak LSH bandı vardı; bunların hiçbirinde
+bucket 100 veya daha az üye içermiyordu. Sınıflandırıcı doğrudan
+uygulandığında dördünü de `needs_review` seçti. Toplamda uzun promptta
+0,85'i geçen 3.258.304 çiftten 11.615'i raporlandı. Bu sayı farkı
+gerçek sızıntı sayısı değildir; ortak demonstrasyonlar tam skorları
+şişirir. Metinsel referans ayrıca tüm semantik yeniden yazımları
+ölçmez.
+
+Karar: opt-in ve mevcut varsayılanlar korunur. Daha geniş kullanımdan
+önce, açıkça beyan edilen girdi alanından aday üretimi ve yakın
+problem varyantlarının incelemede kalması ayrı doğrulanmalıdır.
