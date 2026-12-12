@@ -8,7 +8,7 @@ from evalproof.similarity import compute_exact_jaccard, extract_shingles
 
 
 THRESHOLD = 0.65
-VERSION = "declared_question_v2"
+VERSION = "declared_question_v3"
 MIN_SHARED_PROSE_WORDS = 12
 MAX_OBSERVATION_UNITS = 32_000_000
 WORDS = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
@@ -85,18 +85,46 @@ def _passage_and_ask(question):
     return passage, ask
 
 
-def _different_asks_after_shared_passage(left, right):
+def _content_terms(text):
+    return {word for word in WORDS.findall(text.casefold())
+            if len(word) >= 2 and word not in QUESTION_FRAME_WORDS}
+
+
+def _similar_passages(left, right):
+    if compute_exact_jaccard(extract_shingles(left), extract_shingles(right)) < THRESHOLD:
+        return False
+    a, b = (tuple(word for word in WORDS.findall(text) if len(word) >= 2) for text in (left, right))
+    blocks = SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+    return (
+        max(block.size for block in blocks) >= MIN_SHARED_PROSE_WORDS
+        and sum(block.size for block in blocks) >= THRESHOLD * min(len(a), len(b))
+    )
+
+
+def _passage_rejection(left, right):
     a, b = _passage_and_ask(left.question), _passage_and_ask(right.question)
     if a is None or b is None:
-        return False
-    short, long = sorted((a[0], b[0]), key=len)
-    if short != long and not long.endswith(" " + short):
-        return False
+        return None
     score = compute_exact_jaccard(extract_shingles(a[1]), extract_shingles(b[1]))
     if score >= THRESHOLD:
-        return False
+        return None
     choices_a, choices_b = choice_values(left.choices), choice_values(right.choices)
-    return bool(choices_a and choices_b and choices_a.isdisjoint(choices_b))
+    if not choices_a or not choices_b or not choices_a.isdisjoint(choices_b):
+        return None
+
+    short, long = sorted((a[0], b[0]), key=len)
+    if short == long or long.endswith(" " + short):
+        return "shared_passage_different_question"
+
+    # With non-identical passages, corroborating ask or choice terms keep a review visible.
+    if len(_content_terms(a[1]) & _content_terms(b[1])) >= 3:
+        return None
+    terms_a, terms_b = (_content_terms(" ".join(values)) for values in (choices_a, choices_b))
+    if not terms_a or not terms_b or not terms_a.isdisjoint(terms_b):
+        return None
+    if _similar_passages(a[0], b[0]):
+        return "similar_passage_different_question"
+    return None
 
 
 def _short_repeat_choices(left, right, shared):
@@ -133,8 +161,8 @@ def assess_declared_pair(left: DeclaredInput, right: DeclaredInput) -> tuple[str
         if not count:
             return "insufficient_context", {}
         additional = {"review_basis": "short_question_shared_choice", "shared_choice_count": count}
-    elif _different_asks_after_shared_passage(left, right):
-        return "shared_passage_different_question", {}
+    elif rejection := _passage_rejection(left, right):
+        return rejection, {}
 
     if left.choices is None or right.choices is None:
         options_score, options_equal = None, None

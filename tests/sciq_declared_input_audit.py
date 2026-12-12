@@ -22,6 +22,7 @@ from evalproof.rules.train_eval_near_duplicate import RULE_ID
 from evalproof.similarity import SimilarityIndex
 
 BASELINE = "2c755f631766259d04c5d65da7ab3c0aa1dcdb5b"
+V2 = "7457b6b98d43f97f5e732000ba8d432930d120b9"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SEED = 42
 SOURCE = {
@@ -112,14 +113,14 @@ def project(rows, support):
     ]
 
 
-def baseline():
+def load_revision(revision):
     source = subprocess.check_output(
-        ["git", "show", f"{BASELINE}:evalproof/declared_input_similarity.py"], text=True,
+        ["git", "show", f"{revision}:evalproof/declared_input_similarity.py"], text=True,
         cwd=REPO_ROOT,
     )
-    module = ModuleType("_sciq_frozen_v1")
+    module = ModuleType(f"_sciq_frozen_{revision}")
     sys.modules[module.__name__] = module
-    exec(compile(source, f"{BASELINE}:declared_input_similarity.py", "exec"), module.__dict__)
+    exec(compile(source, f"{revision}:declared_input_similarity.py", "exec"), module.__dict__)
     return module
 
 
@@ -167,10 +168,10 @@ def run_cli(algorithm, inputs):
     return traced, report["findings"], cov
 
 
-def audit(data, with_support, old):
+def audit(data, with_support, old, new):
     inputs = {s: project(rows, with_support) for s, rows in data.items()}
     old_trace, old_groups, old_coverage = run_cli(old, inputs)
-    new_trace, new_groups, new_coverage = run_cli(current, inputs)
+    new_trace, new_groups, new_coverage = run_cli(new, inputs)
     assert old_trace == new_trace
     rows = {s: [current.observe_declared_input(r["question"], r["choices"]) for r in values]
             for s, values in inputs.items()}
@@ -179,7 +180,7 @@ def audit(data, with_support, old):
     for (train, test), score in sorted(new_trace.items()):
         left, right = rows["train"][train-1], rows["test"][test-1]
         was, _ = old.assess_declared_pair(left, right)
-        now, ev = current.assess_declared_pair(left, right)
+        now, ev = new.assess_declared_pair(left, right)
         keep_old[test] += int(was == "review")
         keep_new[test] += int(now == "review")
         category = (
@@ -202,7 +203,7 @@ def audit(data, with_support, old):
     miss = sorted(exact.keys() - new_trace.keys())
     samples["retrieval_missed"] = [
         {"train": a, "test": b, "jaccard": round(exact[a, b], 5),
-         "after": current.assess_declared_pair(rows["train"][a-1], rows["test"][b-1])[0]}
+         "after": new.assess_declared_pair(rows["train"][a-1], rows["test"][b-1])[0]}
         for a, b in rng.sample(miss, min(25, len(miss)))
     ]
     view = "with_support" if with_support else "question_only"
@@ -257,11 +258,11 @@ def cli():
     parser.add_argument("--view", choices=("both", "question_only", "with_support"), default="both")
     args = parser.parse_args()
     data = read(args.source)
-    old = baseline()
+    old, new = load_revision(BASELINE), load_revision(V2)
     result = []
     views = (False, True) if args.view == "both" else (args.view == "with_support",)
     for support in views:
-        value = audit(data, support, old)
+        value = audit(data, support, old, new)
         result.append(value)
         print(json.dumps({k: v for k, v in value.items() if k not in ("samples", "coverage_before", "coverage_after")}),
               flush=True)

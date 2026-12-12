@@ -282,12 +282,13 @@ highest Jaccard to its own row. Report evidence never includes prompt or
 payload text. When opt-in is disabled these fields are absent.
 
 For the separate declared-question profile, `method` is
-`declared_question_v2`. Ordinary coverage keys describe the question
+`declared_question_v3`. Ordinary coverage keys describe the question
 index, not rendered prompts. `reported_pairs` counts review candidates
 before evidence truncation; `rejected_pairs` counts exact declared inputs
 (`exact_input`), insufficient context (`insufficient_context`), and
-shared passages with different final questions
-(`shared_passage_different_question`) separately. If the observation budget
+identical or sufficiently similar passages with different final questions
+(`shared_passage_different_question` or `similar_passage_different_question`)
+separately. If the observation budget
 is exhausted, coverage is `partial` with reason
 `input_observation_budget_exhausted`; no partial subset is scored.
 

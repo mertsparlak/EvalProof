@@ -113,6 +113,13 @@ additional checks:
   the final questions score below 0.65, and parseable substantive choices
   are disjoint, the candidate is not reported. Ambiguous segmentation or
   missing choice corroboration retains the ordinary behavior.
+- Non-identical passages can also be separated when their character-trigram
+  Jaccard reaches 0.65, they share a consecutive run of at least 12 literal
+  prose tokens, and ordered matches cover at least 65% of the shorter
+  passage. The same final-question and choice checks apply. For this
+  weaker passage match, three shared substantive final-question terms or
+  any shared substantive choice term keeps the candidate in review.
+  Neither check establishes semantic equivalence.
 
 Choice similarity and lexical math differences are separate evidence;
 neither is used as an assertion of mathematical equivalence. A retained

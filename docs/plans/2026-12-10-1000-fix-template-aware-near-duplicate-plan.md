@@ -559,3 +559,42 @@ ve baseline commit'ini içeren Git geçmişi gerekir.
 ```powershell
 python -B tests/sciq_declared_input_audit.py $source --output $auditReport
 ```
+
+### Similar Passages with Different Final Questions
+
+Aynı sabit SciQ ve ARC-Easy split'lerinde gerçek CLI ile
+`declared_question_v2` ve güncel `declared_question_v3` karşılaştırıldı.
+0,65 aday eşiği, LSH yapılandırması ve aday çiftlerinin tamamı değişmedi.
+[Yeni kontrol](../03-rule-design/contamination-rules.md#declared-question-opt-in)
+yalnızca mevcut opt-in içinde çalışır. Birebir olmayan pasajlarda güçlü
+sıralı metin ortaklığının yanı sıra ayrışan son sorular ve birbirini
+desteklemeyen seçenekler gerekir. Ortak soru veya seçenek terimleri
+incelemeyi koruyabilir.
+
+| Aynı veri | Aday çift | İnceleme (v2 → v3) | Elle doğrulanan yanlış uyarı kaldırıldı |
+| --- | ---: | ---: | ---: |
+| SciQ, pasajlı | 78 | 75 → 46 | 29 |
+| SciQ, pasajsız | 83 | 21 → 21 | 0 |
+| ARC-Easy | 71 | 15 → 15 | 0 |
+
+SciQ'dan çıkarılan 29 çiftin tamamı elle okundu ve farklı hedef
+sorulardı. Örneğin benzer memeli pasajında biri kürkün hangi şeyi
+koruduğunu, diğeri derinin altında hangi yapının yalıtım sağladığını
+soruyordu (train 5.818 / test 904). Önceki sabit 25 çiftlik pasajlı
+örneklemde 16 yanlış uyarının 12'si çıktı; sekiz tekrar ve bir varyant
+korundu. Kalan dört yanlış uyarı ayırma veya metin kanıtı koşullarını
+sağlamadı. Bu oran 46 kalan çiftin tamamı için bir isabet ölçüsü
+değildir. ARC-Easy'de v2 sonrası bilinen yanlış uyarı zaten sıfırdı;
+12 yakın tekrar ve üç varyantın tamamı korundu. Pasajsız SciQ'nun kısa
+soru kazancı da değişmedi.
+
+Kapsam: SciQ'nun pasajlı görünümü önceki gibi kısmi; bu değişiklik
+indekslenmeyen kayıtları veya eşiğin altındaki çiftleri geri getirmez.
+Yeni davranış varsayılan taramaya veya diğer kurallara yayılmadı.
+
+[Yeniden üretim aracı](../../tests/near_passage_followup_audit.py)
+iki sabit kaynak dizini ve v2 commit'ini içeren yerel Git geçmişiyle çalışır.
+
+```powershell
+python -B tests/near_passage_followup_audit.py $sciq $arc --output $auditReport
+```

@@ -141,7 +141,7 @@ def test_short_question_with_changed_choices_is_review(tmp_path):
     assert finding["severity"] == "medium" and finding["confidence"] == "heuristic"
     ev = finding["evidence"]
     assert ev["configured_threshold"] == .65
-    assert ev["method_version"] == "declared_question_v2"
+    assert ev["method_version"] == "declared_question_v3"
     match, = ev["matched_training_records"]
     assert match["review_basis"] == "short_question_shared_choice"
     assert match["shared_choice_count"] == 1 and not match["options_equal"]
@@ -193,4 +193,35 @@ def test_shared_passage_and_different_asks_do_not_generate_a_finding(tmp_path):
     first_ask = "What does the exhibit contain? "
     left = observe_declared_input(first_ask + train["question"], train["choices"])
     right = observe_declared_input(first_ask + test["question"], test["choices"])
+    assert assess_declared_pair(left, right)[0] == "review"
+
+
+def test_similar_passages_with_different_asks_have_a_separate_rejection(tmp_path):
+    passage = (
+        "The museum stores drawings and maps in a spacious archive. The curator updates the inventory "
+        "on Monday after the public exhibition has been open for several weeks. Shipping records and "
+        "packing instructions are stored alongside the old collection catalogs so that the conservators "
+        "can check the provenance of prints and sculptures before they prepare the next exhibition."
+    )
+    adapted = passage.replace("spacious", "large")
+    train = {"question": passage + " Which department manages the insurance policy?",
+             "choices": "A) finance office\nB) archive committee"}
+    test = {"question": adapted + " What should visitors bring to the gallery?",
+            "choices": "A) admission ticket\nB) travel guide"}
+    write_rows(tmp_path, "train", [train])
+    write_rows(tmp_path, "test", [test])
+    code, report = run(tmp_path)
+    assert code == 0 and not report["findings"]
+    assert report["scan"]["rule_coverage"][RULE_ID]["rejected_pairs"] == {
+        "similar_passage_different_question": 1,
+    }
+
+    left = observe_declared_input(**train)
+    right = observe_declared_input(test["question"], "A) insurance office\nB) travel guide")
+    assert assess_declared_pair(left, right)[0] == "review"
+
+    left = observe_declared_input(passage + " How does the librarian preserve the maps?", train["choices"])
+    right = observe_declared_input(
+        adapted + " What can keep maps safe when the librarian must preserve them?", test["choices"],
+    )
     assert assess_declared_pair(left, right)[0] == "review"
