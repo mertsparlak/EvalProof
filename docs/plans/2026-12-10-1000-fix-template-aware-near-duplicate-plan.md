@@ -499,3 +499,63 @@ seçenekler ayrışıyordu. Bu dört çift raporlanmadı.
 garantisi değildir. AQuA-RAT yeniden koşusunda 27 eşleşme ve GSM8K
 yeniden koşusunda bilinen dört eşleşme korundu. Değişiklik sadece mevcut
 `similarity.declared_input_candidates` opt-in'inde çalışır.
+
+### Independent Short Question and Passage Check: SciQ
+
+[SciQ](https://huggingface.co/datasets/allenai/sciq/tree/2c94ad3e1aafab77146f384e23536f97a4849815/data)
+üzerinde 11.679 orijinal train ve 1.000 orijinal test kaydı kullanıldı.
+Ne kayıt eklendi ne de split değiştirildi. Dört seçenek metne göre
+sıralandı; doğru cevap anahtarı tarayıcıya verilmedi. İki görünüm ayrı
+ölçüldü: soru ve seçeneklerden oluşan çoktan seçmeli görünüm, bir de
+kaynaktaki `support` metninin sorunun önüne eklendiği pasaj deneyi.
+[SciQ makalesindeki](https://ai2-website.s3.amazonaws.com/publications/welbl-crowdsourcing.pdf#page=7)
+çoktan seçmeli görev pasajı modele vermez; ikinci görünüm o görevin
+değerlendirme sözleşmesi değildir.
+
+Her iki görünümde 0,65 ve aday üretimi sabit tutuldu. Gerçek CLI,
+`2c755f6` commit'indeki `declared_question_v1` karar yordamıyla ve mevcut
+`declared_question_v2` yordamıyla çalıştırıldı. Aday çiftleri iki sürümde
+de birebir aynıydı. Tüm-çift Jaccard referansı kapsam içindeki satırlarda
+ayrıca hesaplandı.
+
+| Görünüm | Eşik üstü referans / LSH adayı | İnceleme çifti v1 → v2 | Bulgulu test satırı v1 → v2 |
+| --- | ---: | ---: | ---: |
+| Pasajsız | 84 / 83 | 13 → 21 | 12 → 20 |
+| Pasajlı | 82 / 78 | 76 → 75 | 73 → 72 |
+
+**Kısa tekrarlar:** Pasajsız görünümde eklenen sekiz çiftin tamamı aynı
+soru veya yakın yeniden yazımdı. Önceki 13 çiftin 11'i yakın tekrar,
+ikisi farklı sorulardı; bu iki uyarı kaldı. Bağlam filtresinde kalan
+62 çiftten seed 42 ile seçilen 25 çiftin 20'si yakın tekrar, biri
+anlamlı varyant, dördü farklı soruydu. Örneğin aynı hücresel solunum
+sorusunda seçenek metni yazım farkı taşıyorsa birebir seçenek
+doğrulaması bulunamayabiliyor. Eşik üstü tek LSH kaçağı da bir
+yakın tekrardı; doğrudan filtreye verildiğinde de bağlam koşulunu
+geçemedi. Bu sonuçlardan eşik altı semantik recall çıkarılamaz.
+
+**Ortak pasaj:** Kaynak split'ler arasında iki birebir aynı, boş olmayan
+pasaj çifti vardı. Biri aynı metinle elektronları ve ışığı ayrı hedefler
+olarak soruyordu (train 9.844 / test 493); v2 bu ilgisiz çifti eledi.
+Diğerinde destek metninin kendisi soru işareti içeriyordu (train 33 /
+test 797). Son sorunun güvenli ayrımı belirsiz olduğu için çift kaldı.
+V2'nin tuttuğu 75 çiftten seed 42 ile seçilen 25 çiftin sekizi yakın
+tekrar, biri varyant, 16'sı farklı soruydu. Bu son grup, birebir aynı
+pasaj koşuluna dayanan filtrenin benzer fakat farklı pasajları ayıramadığını
+gösterir. Pasaj eklenince dokuz train satırı gözlem sınırlarını aştı;
+pasajlı referans bunları kapsamaz. Pasajlı görünümde dört eşik üstü
+LSH kaçağının üçü yakın tekrar, biri farklı soruydu.
+
+Karar: 0,65 ve opt-in kapsamı değişmedi. Sekiz kısa tekrar kazancı
+bağımsız corpus üzerinde gözlendi; ortak pasaj filtresi için yalnızca
+iki birebir pasaj örneği bulunduğundan sonuç varsayılan açılış için
+yeterli kanıt sayılmaz.
+
+[Yeniden üretim aracı](../../tests/sciq_declared_input_audit.py)
+sabit kaynak özetlerini ve elle okunan satır numaralarını doğrular.
+`$source`, yukarıdaki revision'daki dosyaların yerelde `train.parquet`
+ve `test.parquet` olarak bulunduğu dizindir. Parquet opsiyonel bağımlılığı
+ve baseline commit'ini içeren Git geçmişi gerekir.
+
+```powershell
+python -B tests/sciq_declared_input_audit.py $source --output $auditReport
+```
