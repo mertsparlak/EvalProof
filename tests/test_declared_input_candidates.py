@@ -141,10 +141,43 @@ def test_short_question_with_changed_choices_is_review(tmp_path):
     assert finding["severity"] == "medium" and finding["confidence"] == "heuristic"
     ev = finding["evidence"]
     assert ev["configured_threshold"] == .65
-    assert ev["method_version"] == "declared_question_v3"
+    assert ev["method_version"] == "declared_question_v4"
     match, = ev["matched_training_records"]
     assert match["review_basis"] == "short_question_shared_choice"
     assert match["shared_choice_count"] == 1 and not match["options_equal"]
+
+
+def test_exact_short_stem_with_one_choice_extension_is_review(tmp_path):
+    question = "What can bacteria use to produce energy?"
+    train_choices = "A) carbohydrates\nB) rocks"
+    test_choices = "A) carbohydrates alone\nB) metal"
+    write_rows(tmp_path, "train", [{"question": question, "choices": train_choices}])
+    write_rows(tmp_path, "test", [{"question": question, "choices": test_choices}])
+    code, report = run(tmp_path)
+    assert code == 0 and run(tmp_path) == (code, report)
+    finding, = report["findings"]
+    assert finding["severity"] == "medium" and finding["confidence"] == "heuristic"
+    match, = finding["evidence"]["matched_training_records"]
+    assert match["review_basis"] == "short_question_choice_extension"
+    assert "shared_choice_count" not in match
+    assert all(raw not in json.dumps(report) for raw in (question, train_choices, test_choices, "carbohydrates"))
+
+
+@pytest.mark.parametrize(("left", "right", "a", "b"), [
+    ("What can bacteria use to produce energy?", "What can bacteria use to store energy?",
+     "carbohydrates", "carbohydrates alone"),
+    ("What can bacteria use to produce energy?", "What can bacteria also use to produce energy?",
+     "carbohydrates", "carbohydrates alone"),
+    ("What can bacteria use to produce energy?", "What can bacteria use to produce energy?",
+     "carbohydrates", "complex carbohydrates"),
+    ("What can bacteria use to produce energy?", "What can bacteria use to produce energy?",
+     "carbohydrates", "Carbohydrates alone"),
+    ("What can bacteria use to produce energy?", "What can bacteria use to produce energy?",
+     "carbohydrates", "carbohydrates alone\nC) carbohydrates only"),
+])
+def test_new_choice_extension_abstains_when_evidence_is_ambiguous(left, right, a, b):
+    assert assess_declared_pair(observe_declared_input(left, f"B) rocks\nA) {a}"),
+                                observe_declared_input(right, f"B) metal\nA) {b}")) == ("insufficient_context", {})
 
 
 @pytest.mark.parametrize(("left", "right", "choices_a", "choices_b"), [
@@ -224,4 +257,28 @@ def test_similar_passages_with_different_asks_have_a_separate_rejection(tmp_path
     right = observe_declared_input(
         adapted + " What can keep maps safe when the librarian must preserve them?", test["choices"],
     )
+    assert assess_declared_pair(left, right)[0] == "review"
+
+
+def test_explicit_paragraph_and_two_literal_passage_runs_can_separate_asks():
+    lead = ("Many astronomers track distant objects nightly using sensitive infrared cameras "
+            "under lit city skies during winter surveys?")
+    other = lead.replace("under", "beneath")
+    train = observe_declared_input(lead + "\r\n \r\nHow does the telescope gather light?",
+                                   "A) glass mirrors\nB) optical lenses")
+    test = observe_declared_input(other + "\n\nWhich team schedules the maintenance work?",
+                                  "A) afternoon operators\nB) campus engineers")
+    assert assess_declared_pair(train, test) == ("similar_passage_different_question", {})
+    ambiguous = observe_declared_input(other + "\n\nWhich equipment works? Who manages the telescope?",
+                                       test.choices)
+    assert assess_declared_pair(train, ambiguous)[0] == "review"
+
+
+def test_paragraph_split_does_not_hide_reciprocal_questions():
+    lead = ("The classification guide used by biologists in the field describes the identifying "
+            "features, typical habitats, and nesting behavior across many species. What do they share?")
+    left = observe_declared_input(lead + "\n\nWhich animals are the meadow larks?",
+                                  "A) grassland birds\nB) aquatic mammals")
+    right = observe_declared_input(lead + "\n\nWhat are the grassland birds commonly called?",
+                                   "A) meadow larks\nB) prairie dogs")
     assert assess_declared_pair(left, right)[0] == "review"

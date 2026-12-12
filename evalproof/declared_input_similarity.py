@@ -8,12 +8,15 @@ from evalproof.similarity import compute_exact_jaccard, extract_shingles
 
 
 THRESHOLD = 0.65
-VERSION = "declared_question_v3"
+VERSION = "declared_question_v4"
 MIN_SHARED_PROSE_WORDS = 12
+MIN_SECONDARY_PROSE_RUN = 5
+MIN_SHORT_CHOICE_STEM_LENGTH = 8
 MAX_OBSERVATION_UNITS = 32_000_000
 WORDS = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
 MATH = re.compile(r"\d+(?:[.,]\d+)*|<=|>=|!=|==|[+\-\u2212\u00d7\u00f7*/^<>=\u2264\u2265\u2260%|!]")
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+PARAGRAPH_BOUNDARY = re.compile(r"\r?\n[ \t]*\r?\n")
 CHOICE_LINE = re.compile(r"^([A-Za-z]|\d{1,2})[).:]\s*(\S.*)$")
 LITERAL_QUESTION_TOKEN = re.compile(r"\w+|[^\w\s]")
 GENERIC_CHOICES = frozenset({
@@ -75,6 +78,13 @@ def _passage_and_ask(question):
     question = question.rstrip()
     if not question.endswith("?"):
         return None
+    paragraphs = PARAGRAPH_BOUNDARY.split(question)
+    if len(paragraphs) > 1:
+        ask = paragraphs[-1].strip()
+        passage = " ".join(" ".join(paragraphs[:-1]).split())
+        if (ask.count("?") == 1 and len(SENTENCE_BOUNDARY.split(ask)) == 1
+                and len(WORDS.findall(ask)) >= 4 and len(WORDS.findall(passage)) >= MIN_SHARED_PROSE_WORDS):
+            return passage, ask
     parts = SENTENCE_BOUNDARY.split(question)
     if len(parts) < 2:
         return None
@@ -94,11 +104,24 @@ def _similar_passages(left, right):
     if compute_exact_jaccard(extract_shingles(left), extract_shingles(right)) < THRESHOLD:
         return False
     a, b = (tuple(word for word in WORDS.findall(text) if len(word) >= 2) for text in (left, right))
-    blocks = SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
-    return (
-        max(block.size for block in blocks) >= MIN_SHARED_PROSE_WORDS
-        and sum(block.size for block in blocks) >= THRESHOLD * min(len(a), len(b))
-    )
+    sizes = sorted((block.size for block in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()),
+                   reverse=True)
+    if sizes[0] >= MIN_SHARED_PROSE_WORDS:
+        anchored = True
+    else:
+        anchored = (len(sizes) >= 2 and sizes[1] >= MIN_SECONDARY_PROSE_RUN
+                    and sizes[0] + sizes[1] >= MIN_SHARED_PROSE_WORDS)
+    return anchored and sum(sizes) >= THRESHOLD * min(len(a), len(b))
+
+
+def _ask_contains_choice(ask, choices):
+    ask_tokens = " ".join(WORDS.findall(ask.casefold()))
+    for choice in choices:
+        if _content_terms(choice):
+            choice_tokens = " ".join(WORDS.findall(choice.casefold()))
+            if f" {choice_tokens} " in f" {ask_tokens} ":
+                return True
+    return False
 
 
 def _passage_rejection(left, right):
@@ -110,6 +133,10 @@ def _passage_rejection(left, right):
         return None
     choices_a, choices_b = choice_values(left.choices), choice_values(right.choices)
     if not choices_a or not choices_b or not choices_a.isdisjoint(choices_b):
+        return None
+    # An explicit paragraph boundary can expose reciprocal questions on the same fact.
+    if (("?" in a[0] or "?" in b[0]) and _ask_contains_choice(a[1], choices_b)
+            and _ask_contains_choice(b[1], choices_a)):
         return None
 
     short, long = sorted((a[0], b[0]), key=len)
@@ -127,27 +154,48 @@ def _passage_rejection(left, right):
     return None
 
 
-def _short_repeat_choices(left, right, shared):
+def _literal_question_tokens(text):
+    return tuple(LITERAL_QUESTION_TOKEN.findall(text.rstrip().removesuffix("?")))
+
+
+def _has_unique_choice_extension(choices_a, choices_b):
+    matches = 0
+    for stems, phrases in ((choices_a, choices_b), (choices_b, choices_a)):
+        for value in phrases:
+            words = value.split()
+            if (len(words) == 2 and words[0] in stems and len(words[0]) >= MIN_SHORT_CHOICE_STEM_LENGTH
+                    and all(word.isalpha() for word in words)):
+                matches += 1
+    return matches == 1
+
+
+def _short_repeat_evidence(left, right, shared):
     if (min(len(left.prose), len(right.prose)) < 4
             or max(len(left.prose), len(right.prose)) > MIN_SHARED_PROSE_WORDS
             or len(left.prose) + len(right.prose) - 2 * shared > 1
             or len((set(left.prose) & set(right.prose)) - QUESTION_FRAME_WORDS) < 2
             or left.math != right.math):
-        return 0
+        return {}
     # Preserve case, single-letter variables, and punctuation in short questions.
     # At most one extra word is allowed; replacing a word is not corroboration.
-    tokens_a = tuple(LITERAL_QUESTION_TOKEN.findall(left.question.rstrip().removesuffix("?")))
-    tokens_b = tuple(LITERAL_QUESTION_TOKEN.findall(right.question.rstrip().removesuffix("?")))
+    tokens_a = _literal_question_tokens(left.question)
+    tokens_b = _literal_question_tokens(right.question)
     short, long = sorted((tokens_a, tokens_b), key=len)
     if short != long:
         if len(long) != len(short) + 1:
-            return 0
+            return {}
         pos = next((i for i, token in enumerate(short) if token != long[i]), len(short))
         extra = long[pos]
         if (not extra.isalpha() or len(extra) < 2 or extra.casefold() in POLARITY_WORDS
                 or short[pos:] != long[pos + 1:]):
-            return 0
-    return len(choice_values(left.choices) & choice_values(right.choices))
+            return {}
+    choices_a, choices_b = choice_values(left.choices), choice_values(right.choices)
+    if count := len(choices_a & choices_b):
+        return {"review_basis": "short_question_shared_choice", "shared_choice_count": count}
+    if (short == long and left.question.rstrip().endswith("?") and right.question.rstrip().endswith("?")
+            and _has_unique_choice_extension(choices_a, choices_b)):
+        return {"review_basis": "short_question_choice_extension"}
+    return {}
 
 
 def assess_declared_pair(left: DeclaredInput, right: DeclaredInput) -> tuple[str, dict]:
@@ -157,10 +205,9 @@ def assess_declared_pair(left: DeclaredInput, right: DeclaredInput) -> tuple[str
     shared = sum(block.size for block in matcher.get_matching_blocks())
     additional = {}
     if shared < MIN_SHARED_PROSE_WORDS:
-        count = _short_repeat_choices(left, right, shared)
-        if not count:
+        additional = _short_repeat_evidence(left, right, shared)
+        if not additional:
             return "insufficient_context", {}
-        additional = {"review_basis": "short_question_shared_choice", "shared_choice_count": count}
     elif rejection := _passage_rejection(left, right):
         return rejection, {}
 

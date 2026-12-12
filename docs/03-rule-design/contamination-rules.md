@@ -95,8 +95,8 @@ Identical declared inputs (question and ordered choice text) are excluded;
 the exact-input rule checks those independently.
 
 Normally a candidate needs at least 12 ordered shared prose words. Numbers,
-operators and single-letter tokens are not prose evidence. There are two
-additional checks:
+operators and single-letter tokens are not prose evidence. Additional
+checks:
 
 - Short questions of four to 12 prose words can be reviewed with at least
   two distinct shared words outside the generic question frame and at
@@ -106,17 +106,27 @@ additional checks:
   operator tokens. An optional final question mark is ignored. Choice
   labels, choice order, and terminal periods do not affect this
   corroboration; placeholder choices and stand-alone numeric choices do
-  not count.
+  not count. With no identical substantive choice, there is a narrower
+  alternative: both inputs must end in a question mark and have identical
+  literal question tokens. Exactly one cross-list choice pair must share a
+  case-sensitive alphabetic first word of at least eight characters, written
+  alone on one side and followed by one alphabetic word on the other.
+  This is evidence for review, not proof of equivalent choices.
 - A shared passage cannot establish question overlap on its own. Where
   both inputs have a single, separable final question, the text before
   it is the same (or one is a whitespace-delimited suffix of the other),
   the final questions score below 0.65, and parseable substantive choices
   are disjoint, the candidate is not reported. Ambiguous segmentation or
-  missing choice corroboration retains the ordinary behavior.
+  missing choice corroboration retains the ordinary behavior. A blank line
+  can separate a single final question even when the lead contains a
+  question mark. In that case, if each question contains a substantive
+  choice from the other, the pair stays in review.
 - Non-identical passages can also be separated when their character-trigram
-  Jaccard reaches 0.65, they share a consecutive run of at least 12 literal
-  prose tokens, and ordered matches cover at least 65% of the shorter
-  passage. The same final-question and choice checks apply. For this
+  Jaccard reaches 0.65, and ordered matches cover at least 65% of the
+  shorter passage. The ordered matches must contain either one run of at
+  least 12 consecutive literal prose tokens or two runs of at least five
+  tokens each with at least 12 tokens in total. The same final-question
+  and choice checks apply. For this
   weaker passage match, three shared substantive final-question terms or
   any shared substantive choice term keeps the candidate in review.
   Neither check establishes semantic equivalence.

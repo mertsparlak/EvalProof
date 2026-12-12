@@ -563,7 +563,7 @@ python -B tests/sciq_declared_input_audit.py $source --output $auditReport
 ### Similar Passages with Different Final Questions
 
 Aynı sabit SciQ ve ARC-Easy split'lerinde gerçek CLI ile
-`declared_question_v2` ve güncel `declared_question_v3` karşılaştırıldı.
+`declared_question_v2` ve `declared_question_v3` karşılaştırıldı.
 0,65 aday eşiği, LSH yapılandırması ve aday çiftlerinin tamamı değişmedi.
 [Yeni kontrol](../03-rule-design/contamination-rules.md#declared-question-opt-in)
 yalnızca mevcut opt-in içinde çalışır. Birebir olmayan pasajlarda güçlü
@@ -597,4 +597,41 @@ iki sabit kaynak dizini ve v2 commit'ini içeren yerel Git geçmişiyle çalış
 
 ```powershell
 python -B tests/near_passage_followup_audit.py $sciq $arc --output $auditReport
+```
+
+### SciQ Follow-up: Explicit Paragraphs and Short Repeats
+
+Sabit SciQ ve ARC-Easy kaynaklarında `declared_question_v3` ile
+`declared_question_v4` gerçek CLI üzerinden karşılaştırıldı. Kaynak
+Parquet dosyaları depoya eklenmedi. Tarama yalnızca soru metnini ve
+doğru seçenek işaretlenmeden seçenek listesini gördü; doğru cevap
+etiketi yalnızca değişen çiftlerin elle incelemesinde kullanıldı.
+Üç görünümde aday kimlikleri ve skorları aynı, eşik 0,65. Yeni
+davranış yalnızca mevcut opt-in'de çalışır.
+
+| Görünüm | Aday çift | İnceleme çifti v3 -> v4 | Kaldırılan farklı soru | Geri gelen kısa tekrar |
+| --- | ---: | ---: | ---: | ---: |
+| SciQ, pasajlı | 78 | 46 -> 44 | 3 | 1 |
+| SciQ, pasajsız | 83 | 21 -> 22 | 0 | 1 |
+| ARC-Easy | 71 | 15 -> 15 | 0 | 0 |
+
+Pasajlı SciQ'daki önceki dört uyarının ikisi elendi: train 1.449 /
+test 306 farklı hormon soruları, train 2.875 / test 240 farklı kemik
+soruları. Sabit örneklemin dışında train 4.817 / test 925 de elle
+doğrulanmış farklı bir soruydu. Uzaklık-yörünge çifti (9.807 / 696)
+salt sayısal seçeneklerle, izotop çifti (5.625 / 91) ise ortak
+çeldiricilerle kaldı. Aynı olguyu iki yönden soran 33 / 797 çifti
+de incelemede tutuldu. Çıkan üç çiftin tamamı elle doğrulandı;
+tutulan tekrarlarda veya varyantlarda kayıp yoktu.
+
+Geri gelen 7.342 / 687, iki görünümde de aynı özgün çifttir: soru
+birebir aynı, fakat aynı kavramı ölçen seçenek bir tarafta tek
+kelime, diğerinde iki kelimeydi. Pasajsız sabit örneklemdeki 20
+kaçmış tekrardan yalnız bu çift geri geldi. Yazım farkları ve
+yeniden yazımlar genel olarak çözülmedi. ARC-Easy'nin 12 tekrarı ve
+üç varyantı korundu. Pasajlı SciQ kapsamı hâlâ kısmi. Bu sonuçlar
+genel recall veya varsayılan açılış iddiası değildir.
+
+```powershell
+python -B tests/near_passage_followup_audit.py $sciq $arc --round v4 --output $auditReport
 ```
