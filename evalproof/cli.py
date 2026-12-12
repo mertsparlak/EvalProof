@@ -5,12 +5,14 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from stat import S_ISREG
 import textwrap
 import sys
 import tempfile
 from typing import List, Optional
 
 from evalproof.artifact import create_artifact_from_file
+from evalproof.comparison import InvalidProfile, compare_profiles, decode_profile
 from evalproof.config import (
     ALLOWED_SEVERITIES,
     DEFAULT_FAIL_ON,
@@ -25,6 +27,7 @@ from evalproof.profiling import collect_measurements
 from evalproof.reporting import (
     generate_json_report,
     generate_profile_report,
+    render_comparison_summary,
     render_profile_summary,
     render_terminal_summary,
     sort_findings_deterministically,
@@ -74,6 +77,7 @@ SIMILARITY_RULES = {
     "contamination.duplicate_train_near_duplicate",
     "contamination.duplicate_eval_near_duplicate",
 }
+MAX_COMPARE_REPORT_BYTES = 64 * 1024 * 1024
 
 
 def write_json_report(path: Path, report: dict) -> None:
@@ -384,6 +388,49 @@ def run_profile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_compare_profile(path: Path):
+    if not S_ISREG(path.stat().st_mode):
+        raise OSError("Report must be a regular file.")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_COMPARE_REPORT_BYTES + 1)
+    if len(data) > MAX_COMPARE_REPORT_BYTES:
+        raise InvalidProfile("Profile report exceeds the 64 MiB input limit.")
+    return decode_profile(data)
+
+
+def run_compare(args: argparse.Namespace) -> int:
+    paths = (Path(args.baseline), Path(args.candidate))
+    output = Path(args.output) if args.output else None
+    profiles = []
+    for label, path in zip(("Baseline", "Candidate"), paths):
+        try:
+            profiles.append(_read_compare_profile(path))
+        except OSError:
+            print(f"{label} report could not be read.", file=sys.stderr)
+            return 4
+        except InvalidProfile as error:
+            print(f"{label} report: {error}", file=sys.stderr)
+            return 3
+
+    report = compare_profiles(*profiles)
+    if output is not None:
+        try:
+            if any(output.resolve() == path.resolve() or (output.exists() and output.samefile(path))
+                   for path in paths):
+                print("Invalid CLI usage: output must not overwrite an input report.", file=sys.stderr)
+                return 2
+            write_json_report(output, report)
+        except (OSError, RuntimeError):
+            print("Error writing comparison report.", file=sys.stderr)
+            return 5
+        print(f"Comparison report written to {output}")
+    elif args.json:
+        print(json.dumps(report, ensure_ascii=True, indent=2, allow_nan=False))
+    else:
+        print(render_comparison_summary(report))
+    return 0
+
+
 def main(sys_args: Optional[List[str]] = None, *, progress=None) -> int:
     if sys_args is None:
         sys_args = sys.argv[1:]
@@ -403,6 +450,11 @@ def main(sys_args: Optional[List[str]] = None, *, progress=None) -> int:
     profile_parser.add_argument("--json", action="store_true", help="Write JSON profile to stdout.")
     profile_parser.add_argument("--output", type=str, help="Write JSON profile to a file. Requires --json.")
     profile_parser.add_argument("--no-color", action="store_true", help="Disable terminal colors.")
+    compare_parser = subparsers.add_parser("compare", help="Compare two existing dataset profile reports")
+    compare_parser.add_argument("baseline", help="Baseline EvalProof profile report.")
+    compare_parser.add_argument("candidate", help="Candidate EvalProof profile report.")
+    compare_parser.add_argument("--json", action="store_true", help="Emit a JSON comparison report.")
+    compare_parser.add_argument("--output", help="Write the comparison to this file. Requires --json.")
 
     scan_parser.add_argument("path", nargs="?", default=".", help="Scan root directory (default: current working directory)")
     scan_parser.add_argument("--config", type=str, help="Use an explicit configuration file.")
@@ -427,8 +479,8 @@ def main(sys_args: Optional[List[str]] = None, *, progress=None) -> int:
         from evalproof.desktop import launch
         return launch()
 
-    if parsed_args.command not in {"scan", "profile"}:
-        print("Invalid command. Available commands: scan, rules, profile, gui", file=sys.stderr)
+    if parsed_args.command not in {"scan", "profile", "compare"}:
+        print("Invalid command. Available commands: scan, rules, profile, compare, gui", file=sys.stderr)
         return 2
 
     if parsed_args.output and not parsed_args.json:
@@ -440,6 +492,8 @@ def main(sys_args: Optional[List[str]] = None, *, progress=None) -> int:
         return 2
 
     try:
+        if parsed_args.command == "compare":
+            return run_compare(parsed_args)
         if parsed_args.command == "profile":
             return run_profile(parsed_args)
         return run_scan(parsed_args) if progress is None else run_scan(parsed_args, progress=progress)

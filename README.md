@@ -83,6 +83,20 @@ raw scalar categories in the report; this does not enable raw prompt or ID
 evidence elsewhere. See the [measurement definitions](docs/02-architecture/project-index.md#dataset-measurement-calculations)
 for denominators, unsupported shapes and empty values.
 
+### Compare Dataset Versions
+
+```powershell
+evalproof profile dataset-v1 --json --output reports/v1-profile.json
+evalproof profile dataset-v2 --json --output reports/v2-profile.json
+evalproof compare reports/v1-profile.json reports/v2-profile.json
+evalproof compare reports/v1-profile.json reports/v2-profile.json --json --output reports/diff.json
+```
+
+Compare reads two profile reports without reopening the datasets. It shows
+changes in comparable measurements and their populations, including duplicate
+rates and sample ID coverage. Partial observations have no numeric delta.
+It does not compare scan findings or fail CI when a measurement changes.
+
 ### Local Dataset Card
 
 An explicitly linked local Hugging Face card can supply license-presence metadata

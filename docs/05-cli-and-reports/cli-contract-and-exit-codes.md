@@ -107,6 +107,28 @@ complete/partial/skipped coverage counts, diagnostic count and report path.
 It has no CI pass/fail verdict or quality score. --no-color remains a no-op for
 the uncolored renderer. [JSON Report](json-report.md#profile-report) owns JSON.
 
+## Compare Command
+
+`evalproof compare BASELINE_REPORT CANDIDATE_REPORT [--json] [--output PATH]`
+accepts two local EvalProof profile reports of at most 64 MiB each. It does
+not read the dataset, discover artifacts, execute rules or read configuration.
+Scan reports are not supported. Help returns 0 without reading inputs.
+
+The default output is a terminal summary with no report written to disk. It
+shows artifact and measurement counts, limitations and up to 20 changed or
+limited rows. Fraction differences appear as percentage points.
+`--json` emits only JSON unless `--output` is supplied; then an atomic
+write is followed by a short confirmation. No input report may be the output
+target, including path aliases. [JSON Report](json-report.md#comparison-report)
+defines the output and when deltas are valid.
+
+Completed comparisons return 0, including incomplete coverage and
+measurement changes. Invalid usage, including `--output` without `--json`
+or attempting to overwrite an input, returns 2. Invalid/oversized reports or
+unsupported types or schema versions return 3. Missing/unreadable inputs
+return 4, output-write failures return 5, and unexpected errors return 6.
+Compare has no finding severity threshold and never returns 1.
+
 ## Exit Codes
 
 Exit codes:

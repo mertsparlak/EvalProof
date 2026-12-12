@@ -233,3 +233,59 @@ def render_terminal_summary(
             lines.append(f"  - ... {len(sorted_diagnostics) - 5} more diagnostics in JSON report")
 
     return "\n".join(lines)
+
+
+def render_comparison_summary(report):
+    summary = report["summary"]
+    baseline = report["comparison"]["baseline"]["tool_version"]
+    candidate = report["comparison"]["candidate"]["tool_version"]
+    lines = [f"EvalProof Profile Comparison (baseline {baseline} -> candidate {candidate})"]
+    for kind, label in (("artifact", "Artifacts"), ("measurement", "Measurements")):
+        counts = summary[kind]
+        breakdown = ", ".join(f"{name.replace('_', ' ')}: {count}" for name, count in counts.items())
+        lines.append(f"{label}: {breakdown or 'none'}")
+    unsupported = summary["unsupported_measurements"]
+    if any(unsupported.values()):
+        lines.append(f"Measurements outside comparison scope: {unsupported['baseline']} baseline, "
+                     f"{unsupported['candidate']} candidate")
+
+    def describe(observation, unit):
+        if observation is None:
+            return "-"
+        value = observation["value"]
+        if value is None:
+            value = "unavailable"
+        elif unit == "fraction":
+            value = f"{value:.2%}"
+        elif unit == "sha256":
+            value = "fingerprint present"
+        return f"{value} (n={observation['population_count']}, {observation['coverage']})"
+
+    visible = [item for item in report["changes"]
+               if item["status"] not in {"matched", "same"} and item.get("delta") != 0]
+    for item in visible[:20]:
+        status = item["status"].replace("_", " ")
+        name = item["artifact_path"]
+        if item["type"] == "artifact":
+            lines.append(f"  {name}: {status} in reports")
+            continue
+        name += f" | {item['measurement_id']}"
+        if item["scope"]["type"] == "field":
+            name += f" [{item['scope']['field']}]"
+        if item["component"] is not None:
+            name += f" / {item['component']}"
+        left, right, unit = item["baseline"], item["candidate"], item["unit"]
+        before = describe(left, left.get("unit", unit) if left else unit)
+        after = describe(right, right.get("unit", unit) if right else unit)
+        reasons = ", ".join(reason.replace("_", " ") for reason in item["reasons"])
+        if item["delta"] is not None:
+            delta = item["delta"]
+            status = f"{delta * 100:+.2f} pp" if unit == "fraction" else f"{delta:+}"
+        elif reasons:
+            status += f": {reasons}"
+        lines.append(f"  {name}: {before} -> {after} [{status}]")
+    if len(visible) > 20:
+        lines.append(f"  ... {len(visible) - 20} additional rows in JSON output")
+    if not visible:
+        lines.append("No differences or coverage limitations to display.")
+    return "\n".join(lines)

@@ -33,6 +33,7 @@ def main():
         return result.stdout
     run(["--help"], 0)
     run(["profile", "--help"], 0)
+    run(["compare", "--help"], 0)
     run(["gui", "--help"], 0)
     listing = run(["rules"], 0)
     ids = re.findall(r"^\[\d+\] (\S+)$", listing, flags=re.MULTILINE)
@@ -53,6 +54,10 @@ def main():
         profile = json.loads(profile_output.read_text(encoding="utf-8"))
         assert profile["report_type"] == "profile" and "findings" not in profile
         assert profile["tool"]["version"] == expected
+        comparison = json.loads(run(["compare", profile_output, profile_output, "--json"], 0))
+        assert comparison["report_type"] == "comparison"
+        assert comparison["tool"]["version"] == expected
+        assert not comparison["changes"]
         output = root / "parquet-report.json"
         if args.parquet:
             import pyarrow as pa

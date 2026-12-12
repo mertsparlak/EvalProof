@@ -225,6 +225,52 @@ Excluding profile started_at/completed_at, identical inputs/configuration and
 calculation methods must produce identical reports. The scan envelope remains
 unchanged, without report_type or measurements additions.
 
+## Comparison Report
+
+Profile comparisons have their own envelope:
+
+- `schema_version: "1.0"`, `report_type: "comparison"` and runtime `tool`.
+- `comparison.input_type: "profile"`. Each of `comparison.baseline` and
+  `comparison.candidate` carries `schema_version` and `tool_version`.
+- `summary.artifact` and `summary.measurement` count emitted rows by
+  status. Only observed statuses appear. `summary.unsupported_measurements`
+  counts skipped measurement instances separately for each side.
+- `changes` contains `artifact` and `measurement` rows. Both have
+  `artifact_path`, `status` and two observations under `baseline` and
+  `candidate`, null if absent. Artifact observations contain
+  `index_status`; statuses are `matched`, `baseline_only`, and
+  `candidate_only`, not assertions about renames or deletions.
+- A measurement row adds `measurement_id`, `scope`, `component` (a
+  canonical field, length statistic, or null), `unit`, `delta`, and
+  sorted `reasons`. Each present observation carries `value`,
+  `population_count`, measurement `coverage` status, and artifact
+  `index_status`. If units differ the row's unit is null, and each
+  observation carries its own unit.
+
+Artifact paths match literally and case-sensitively. For shared paths,
+measurements match by ID and scope. Supported families are rows, rejected
+and exact duplicate rate, sample ID and canonical field coverage, input
+character lengths, and artifact fingerprint. Categorical distributions
+and unknown families contribute only to unsupported counts.
+
+For `comparable` rows, `delta` is candidate minus baseline in the
+measurement unit; fractions are not scaled to percent in JSON. Values
+must be non-null, both artifacts indexed, and both measurements complete.
+Role sets, method versions, expected units, and canonical parameters must
+match. Fingerprints additionally require an identical fingerprint basis;
+they emit `same` or `different`, not a numeric delta. Unknown or incompatible
+components do not imply zero. Measurements present on one side are
+`baseline_only` or `candidate_only`; a pair failing comparability is
+`not_comparable` with one or more of `role_mismatch`, `method_mismatch`,
+`unit_mismatch`, `parameters_mismatch`, `fingerprint_basis_mismatch`,
+`incomplete_coverage` and `missing_value`.
+
+Artifact rows sort by path, then measurement rows by path, ID, scope and
+component. The result contains no timestamps, source report paths, raw
+category values, evidence or diagnostic messages from the input reports.
+Report contents are not used to open dataset paths. This contract does not
+change either input schema.
+
 ## Rule Execution Coverage
 
 `scan.rule_coverage` is an object keyed by rule ID. An empty object means no
