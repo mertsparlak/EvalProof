@@ -106,3 +106,22 @@ def discover_files(scan_root: str, config: Config) -> List[str]:
     # Sort deterministically
     sorted_files = sorted(list(candidate_files))
     return sorted_files
+
+
+def select_files(scan_root: str, selected_paths: List[str]) -> List[str]:
+    """Resolve literal files under the root without walking sibling paths."""
+    from evalproof.artifact import detect_file_format
+
+    root = Path(scan_root).resolve()
+    selected = set()
+    for name in selected_paths:
+        path = (root / name).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"Selected file is outside the scan root: '{name}'.")
+        if not path.is_file():
+            raise FileNotFoundError(f"Selected file does not exist or is not a regular file: '{name}'.")
+        relative = path.relative_to(root).as_posix()
+        if detect_file_format(relative) is None:
+            raise ValueError(f"Unsupported selected file format: '{name}'.")
+        selected.add(relative)
+    return sorted(selected)

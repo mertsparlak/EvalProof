@@ -59,6 +59,85 @@ Impact: evaluation results may be inflated because near-duplicate evaluation sam
 
 Recommendation: remove or rewrite near-duplicate records, then rerun the scan.
 
+#### Template-Aware Opt-In
+
+The [explicit-input profile](../02-architecture/configuration-and-schema.md#similarity-defaults)
+classifies existing candidates without changing the candidate threshold or
+removing findings. Each declared input must be a nonblank string that occurs
+exactly once, without splitting a word, in the rendered comparison text.
+Inputs over 4,096 characters or 512 tokens, or rendered texts over 16,384
+characters, are not observed.
+
+- `content_overlap_candidate` (`high`, `likely`): both declared inputs
+  contain at least 12 word tokens, and they are identical or one is contained
+  verbatim in the other with ordered token similarity of at least 0.90 and
+  no added numeric or operator tokens. This is evidence of input overlap,
+  not proof of contamination or semantic equivalence.
+- `shared_template` (`medium`, `heuristic`): both declared inputs contain
+  at least 12 word tokens, the prefix and suffix outside the input match
+  exactly, that envelope contains at least 16 tokens and covers at least
+  half of each rendered token span, and ordered input similarity is at
+  most 0.50.
+- `needs_review` (`medium`, `heuristic`): insufficient or ambiguous
+  evidence for either conclusion.
+
+Group priority is content, review, then template. Existing severity overrides
+still apply; the medium classifications do not fail default CI. See the
+[JSON report](../05-cli-and-reports/json-report.md#rule-execution-coverage)
+for per-category evidence and partial coverage.
+
+#### Declared Question Opt-In
+
+The independent [declared-question profile](../02-architecture/configuration-and-schema.md#similarity-defaults)
+replaces rendered-prompt candidate retrieval for this rule only. A
+question candidate needs character-trigram Jaccard of at least 0.65.
+Identical declared inputs (question and ordered choice text) are excluded;
+the exact-input rule checks those independently.
+
+Normally a candidate needs at least 12 ordered shared prose words. Numbers,
+operators and single-letter tokens are not prose evidence. Additional
+checks:
+
+- Short questions of four to 12 prose words can be reviewed with at least
+  two distinct shared words outside the generic question frame and at
+  least one identical substantive choice value. The literal question
+  tokens must align with at most one added prose word, no substitution,
+  no added polarity or comparison word, and no change to number or
+  operator tokens. An optional final question mark is ignored. Choice
+  labels, choice order, and terminal periods do not affect this
+  corroboration; placeholder choices and stand-alone numeric choices do
+  not count. With no identical substantive choice, there is a narrower
+  alternative: both inputs must end in a question mark and have identical
+  literal question tokens. Exactly one cross-list choice pair must share a
+  case-sensitive alphabetic first word of at least eight characters, written
+  alone on one side and followed by one alphabetic word on the other.
+  This is evidence for review, not proof of equivalent choices.
+- A shared passage cannot establish question overlap on its own. Where
+  both inputs have a single, separable final question, the text before
+  it is the same (or one is a whitespace-delimited suffix of the other),
+  the final questions score below 0.65, and parseable substantive choices
+  are disjoint, the candidate is not reported. Ambiguous segmentation or
+  missing choice corroboration retains the ordinary behavior. A blank line
+  can separate a single final question even when the lead contains a
+  question mark. In that case, if each question contains a substantive
+  choice from the other, the pair stays in review.
+- Non-identical passages can also be separated when their character-trigram
+  Jaccard reaches 0.65, and ordered matches cover at least 65% of the
+  shorter passage. The ordered matches must contain either one run of at
+  least 12 consecutive literal prose tokens or two runs of at least five
+  tokens each with at least 12 tokens in total. The same final-question
+  and choice checks apply. For this
+  weaker passage match, three shared substantive final-question terms or
+  any shared substantive choice term keeps the candidate in review.
+  Neither check establishes semantic equivalence.
+
+Choice similarity and lexical math differences are separate evidence;
+neither is used as an assertion of mathematical equivalence. A retained
+match always produces `needs_review` at `medium` severity and `heuristic`
+confidence by default, subject to the existing severity override policy.
+See [report coverage](../05-cli-and-reports/json-report.md#rule-execution-coverage)
+for excluded candidates and incomplete input observations.
+
 ### `contamination.duplicate_eval_sample`
 
 Detects duplicate normalized records within evaluation or benchmark datasets.
@@ -876,6 +955,39 @@ and messages. Recommend restoring/correcting the declared local source.
 Unreadable, remote, absent and unspecified source types abstain. This verifies
 local traceability, not whether source bytes produced the dataset or whether a
 license permits use. High findings can fail default CI; medium metadata advice does not.
+
+### `contamination.split_input_overlap`
+
+Compare explicitly mapped inputs between train and validation, train and test,
+and validation and test. The target is the holdout to the right of each pair.
+Hash the ordered scalar fields and selected chat role/content pairs as a
+canonical structure. Preserve the full string, including case, punctuation and
+whitespace. Put only the selected fields in the identity. Blank, missing and
+unsupported values are excluded from comparison and counted in coverage.
+
+Emit one high-severity confirmed finding per input hash and split pair, with
+source and target row counts, bounded deterministic sample locations, and the
+input hash. The asserted fact is equality of the configured projection. Dataset
+preparation can change the representation later, so the configuration must
+describe that representation to support a model-level interpretation.
+
+### `contamination.split_group_overlap`
+
+Compare explicitly declared source group IDs across the same pairs used by
+split input overlap. A nonblank string or an integer is an eligible group.
+String identity preserves case and whitespace. Values of different types are
+distinct. Report one high confirmed finding per affected pair and group, with
+bounded row locations, source and target counts and a canonical group hash.
+Repeat occurrences restricted to a single split are allowed.
+
+### `dataset.training_label_inconsistency`
+
+Compare training rows with a configured input and one exact label from the
+declared vocabulary. Missing, non-string and out-of-vocabulary targets are
+counted in coverage. For each input associated with multiple labels, report
+one high confirmed finding with distinct-label and affected-row counts,
+hashed labels and bounded row locations. Review the annotations against the
+intended policy before choosing a label.
 
 ## Design Decisions
 

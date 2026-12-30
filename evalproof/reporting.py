@@ -51,6 +51,7 @@ def generate_json_report(
     rule_mode: str = "all",
     active_rule_ids: Optional[List[str]] = None,
     artifact_coverage: Optional[List[Dict[str, Any]]] = None,
+    rule_coverage: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate machine-readable JSON report structure matching json-report.md v1.0."""
     sorted_findings = sort_findings_deterministically(findings)
@@ -82,6 +83,7 @@ def generate_json_report(
                 "ids": sorted(active_rule_ids or []),
             },
             "artifacts": artifact_coverage or [],
+            "rule_coverage": dict(sorted((rule_coverage or {}).items())),
         },
         "summary": {
             "artifacts_scanned": artifacts_scanned,
@@ -147,6 +149,7 @@ def render_terminal_summary(
     rule_mode: str = "all",
     active_rule_ids: Optional[List[str]] = None,
     artifact_coverage: Optional[List[Dict[str, Any]]] = None,
+    rule_coverage: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render human-readable terminal summary for local and CI usage."""
     sorted_findings = sort_findings_deterministically(findings)
@@ -182,6 +185,27 @@ def render_terminal_summary(
         f"Coverage: indexed={indexed} partial={partial} skipped={skipped} role_conflicts={role_conflicts}"
     )
 
+    for rule, details in sorted((rule_coverage or {}).items()):
+        result = details["status"]
+        if details.get("reason"):
+            result += f" ({details['reason']})"
+        lines.append(f"{rule}: {result}")
+        if details.get("skipped_buckets"):
+            skipped = sum(bucket["bucket_count"] for bucket in details["skipped_buckets"])
+            lines.append(f"  {skipped} dense candidate bucket(s) skipped. See JSON for sizes.")
+        if details.get("incomplete_artifacts"):
+            lines.append(f"  {len(details['incomplete_artifacts'])} artifact(s) had incomplete similarity input.")
+        for pair in details.get("pairs", []):
+            source, target = pair["splits"]
+            if pair["status"] == "not_applicable":
+                lines.append(f"  {source} -> {target}: {pair['reason']}")
+                continue
+            population = pair["target"]
+            total = population["total_rows"] if population["total_rows"] is not None else "unknown"
+            lines.append(
+                f"  {source} -> {target}: {pair['affected_target_rows']} affected / "
+                f"{population['comparable_rows']} comparable / {total} total"
+            )
     if output_json_path:
         lines.append(f"JSON report: {output_json_path}")
 
@@ -208,4 +232,102 @@ def render_terminal_summary(
         if len(sorted_diagnostics) > 5:
             lines.append(f"  - ... {len(sorted_diagnostics) - 5} more diagnostics in JSON report")
 
+    return "\n".join(lines)
+
+
+def render_comparison_summary(report):
+    summary = report["summary"]
+    baseline = report["comparison"]["baseline"]["tool_version"]
+    candidate = report["comparison"]["candidate"]["tool_version"]
+    if report["comparison"]["input_type"] == "scan":
+        return _render_scan_comparison(report, baseline, candidate)
+    lines = [f"EvalProof Profile Comparison (baseline {baseline} -> candidate {candidate})"]
+    for kind, label in (("artifact", "Artifacts"), ("measurement", "Measurements")):
+        counts = summary[kind]
+        breakdown = ", ".join(f"{name.replace('_', ' ')}: {count}" for name, count in counts.items())
+        lines.append(f"{label}: {breakdown or 'none'}")
+    unsupported = summary["unsupported_measurements"]
+    if any(unsupported.values()):
+        lines.append(f"Measurements outside comparison scope: {unsupported['baseline']} baseline, "
+                     f"{unsupported['candidate']} candidate")
+
+    def describe(observation, unit):
+        if observation is None:
+            return "-"
+        value = observation["value"]
+        if value is None:
+            value = "unavailable"
+        elif unit == "fraction":
+            value = f"{value:.2%}"
+        elif unit == "sha256":
+            value = "fingerprint present"
+        return f"{value} (n={observation['population_count']}, {observation['coverage']})"
+
+    visible = [item for item in report["changes"]
+               if item["status"] not in {"matched", "same"} and item.get("delta") != 0]
+    for item in visible[:20]:
+        status = item["status"].replace("_", " ")
+        name = item["artifact_path"]
+        if item["type"] == "artifact":
+            lines.append(f"  {name}: {status} in reports")
+            continue
+        name += f" | {item['measurement_id']}"
+        if item["scope"]["type"] == "field":
+            name += f" [{item['scope']['field']}]"
+        if item["component"] is not None:
+            name += f" / {item['component']}"
+        left, right, unit = item["baseline"], item["candidate"], item["unit"]
+        before = describe(left, left.get("unit", unit) if left else unit)
+        after = describe(right, right.get("unit", unit) if right else unit)
+        reasons = ", ".join(reason.replace("_", " ") for reason in item["reasons"])
+        if item["delta"] is not None:
+            delta = item["delta"]
+            status = f"{delta * 100:+.2f} pp" if unit == "fraction" else f"{delta:+}"
+        elif reasons:
+            status += f": {reasons}"
+        lines.append(f"  {name}: {before} -> {after} [{status}]")
+    if len(visible) > 20:
+        lines.append(f"  ... {len(visible) - 20} additional rows in JSON output")
+    if not visible:
+        lines.append("No differences or coverage limitations to display.")
+    return "\n".join(lines)
+
+
+def _render_scan_comparison(report, baseline, candidate):
+    lines = [f"EvalProof Scan Comparison (baseline {baseline} -> candidate {candidate})"]
+
+    def observed(side):
+        if side is None:
+            return "unavailable"
+        if side["affected_target_ratio"] is None:
+            return side.get("reason", side["status"]).replace("_", " ")
+        return (f"{side['affected_target_rows']}/{side['target']['comparable_rows']} affected "
+                f"({side['affected_target_ratio']:.2%}, {side['status']})")
+
+    pairs = [item for item in report["changes"] if item["type"] == "split_pair"]
+    if pairs:
+        lines.append("Exact split-input overlap:")
+    for pair in pairs:
+        direction = " -> ".join(pair["splits"])
+        effect = f"{observed(pair['baseline'])} -> {observed(pair['candidate'])}"
+        if pair["groups"] is None:
+            reason = ", ".join(code.replace("_", " ") for code in pair["reasons"])
+            lines.append(f"  {direction}: {effect} [not comparable: {reason}]")
+        else:
+            groups = pair["groups"]
+            counts = groups["counts"]
+            lines.append(f"  {direction}: {effect}; groups: {counts['added']} added, "
+                         f"{counts['no_longer_observed']} no longer observed, {counts['retained']} retained "
+                         f"({groups['retained_impact_changed']} changed impact)")
+
+    observations = [item for item in report["changes"] if item["type"] == "rule_observation"]
+    lines.append(f"Reported findings by rule ({len(observations)} rules; counts only):")
+    visible = [item for item in observations if item["baseline"] != item["candidate"] or item["baseline"]]
+    for item in visible[:20]:
+        before, after = ("inactive" if item[key] is None else item[key] for key in ("baseline", "candidate"))
+        lines.append(f"  {item['rule_id']}: {before} -> {after}")
+    if not visible:
+        lines.append("  No nonzero counts or rule selection changes.")
+    if len(visible) > 20:
+        lines.append(f"  ... {len(visible) - 20} additional rows in JSON output")
     return "\n".join(lines)

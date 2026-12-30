@@ -47,6 +47,41 @@ Rule IDs are case-sensitive. Whitespace around comma-separated IDs is ignored an
 
 Tag, wildcard, prefix, and regular-expression rule selection are not supported.
 
+## Literal File Selection
+
+Repeat `--file` on `scan` to select files by literal name. Relative paths
+are relative to the scan root. Absolute paths and symlinks must resolve to
+regular files inside the root. The selected files replace discovery globs
+and are sorted and deduplicated. Artifact configuration is applied to the
+selected files. For supported formats and role assignment, see the
+[artifact contract](../01-concepts/artifact-model-and-interface.md).
+
+An unsupported selection or an out-of-root path exits with code `2`.
+An absent selected file exits with code `4`. Use `--file=NAME` for relative
+names starting with a hyphen.
+
+## Desktop Command
+
+`evalproof gui` opens the local Tk desktop app. Folder selection uses the
+normal discovery path. File selection uses literal file mode. The app runs
+the CLI scanner in a background process and renders its JSON report.
+Results from exit codes `0` and `1` are available for export. Cancelled or
+failed attempts have no exportable result. Export requires an explicit
+destination. The project files are left in place.
+
+The desktop **Compare** view runs the [Compare Command](#compare-command)
+in a background process with the selected baseline and candidate reports.
+It does not open the original datasets. The table shows up to 100 rows
+per page. Profile results can be filtered to changes and coverage limits;
+that view shows changed values and coverage limits before denominator-only
+changes. Use **All** for the original profile comparison order.
+Scan results put exact split-input directions before observed rule counts.
+Only a successful comparison can be exported. Export writes the complete
+comparison JSON, regardless of the displayed page or filter, and cannot
+replace either input report. Scan results and comparison results are separate.
+The default export filename `evalproof_comparison.json` is excluded by
+default discovery. Keep reports with custom names outside dataset roots.
+
 ## Default Behavior
 
 Without `--json`, the CLI prints a human-readable terminal summary.
@@ -84,6 +119,33 @@ The terminal summary shows root, dataset artifact count, measurement count,
 complete/partial/skipped coverage counts, diagnostic count and report path.
 It has no CI pass/fail verdict or quality score. --no-color remains a no-op for
 the uncolored renderer. [JSON Report](json-report.md#profile-report) owns JSON.
+
+## Compare Command
+
+`evalproof compare BASELINE_REPORT CANDIDATE_REPORT [--json] [--output PATH]`
+accepts two local EvalProof reports of the same type (profile or scan),
+of at most 64 MiB each. It does
+not read the dataset, discover artifacts, execute rules or read configuration.
+Help returns 0 without reading inputs. To compare exact split leakage,
+scan both versions with `--rules contamination.split_input_overlap`
+and the same explicit split paths and model-input projections.
+
+The default output is a terminal summary with no report written to disk. It
+shows artifact and measurement counts, limitations and up to 20 changed or
+limited rows for profiles. Scan summaries list exact split directions first,
+then up to 20 nonzero or changed observed rule counts. Fraction differences
+in profiles appear as percentage points.
+`--json` emits only JSON unless `--output` is supplied; then an atomic
+write is followed by a short confirmation. No input report may be the output
+target, including path aliases. [JSON Report](json-report.md#comparison-report)
+defines the output and when deltas are valid.
+
+Completed comparisons return 0, including incomplete coverage and
+measurement changes. Invalid usage, including `--output` without `--json`
+or attempting to overwrite an input, returns 2. Invalid/oversized reports or
+unsupported types or schema versions return 3. Missing/unreadable inputs
+return 4, output-write failures return 5, and unexpected errors return 6.
+Compare has no finding severity threshold and never returns 1.
 
 ## Exit Codes
 

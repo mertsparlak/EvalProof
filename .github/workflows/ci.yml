@@ -117,3 +117,30 @@ jobs:
           "$RUNNER_TEMP/evalproof-parquet-venv/bin/python" -m pip install "$wheel[parquet]"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/evalproof-parquet-venv/bin/python" "$GITHUB_WORKSPACE/tests/installed_package_smoke.py" --parquet
+
+  desktop-smoke:
+    name: Installed Tk desktop smoke (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Build and install the wheel
+        shell: pwsh
+        run: |
+          $wheelDir = Join-Path $env:RUNNER_TEMP 'evalproof-wheel'
+          $venv = Join-Path $env:RUNNER_TEMP 'evalproof-venv'
+          python -m pip wheel --no-deps --wheel-dir $wheelDir .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheel = (Get-ChildItem -LiteralPath $wheelDir -Filter '*.whl').FullName
+          & "$venv/Scripts/python.exe" -m pip install $wheel
+          exit $LASTEXITCODE
+      - name: Verify CLI and real Tk outside checkout
+        shell: pwsh
+        run: |
+          Set-Location -LiteralPath $env:RUNNER_TEMP
+          & "./evalproof-venv/Scripts/python.exe" -I "$env:GITHUB_WORKSPACE/tests/installed_package_smoke.py" --gui
+          exit $LASTEXITCODE

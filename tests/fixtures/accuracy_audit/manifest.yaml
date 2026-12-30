@@ -1,6 +1,8 @@
 version: 1
 
 cases:
+  split_overlap:
+    path: split_overlap_project
   qualified_clean:
     path: qualified_clean_project
   no_artifacts:
@@ -43,6 +45,21 @@ cases:
     path: generation_seeded_project
 
 rules:
+  contamination.split_group_overlap:
+    confidence: confirmed
+    positive: split_overlap
+    negative: qualified_clean
+    abstention: no_artifacts
+  dataset.training_label_inconsistency:
+    confidence: confirmed
+    positive: split_overlap
+    negative: qualified_clean
+    abstention: no_artifacts
+  contamination.split_input_overlap:
+    confidence: confirmed
+    positive: split_overlap
+    negative: qualified_clean
+    abstention: no_artifacts
   provenance.required_metadata_missing:
     confidence: confirmed
     positive: provenance_broken

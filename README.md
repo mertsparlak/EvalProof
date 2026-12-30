@@ -1,4 +1,4 @@
-# EvalProof
+# <img src="docs/assets/evalproof-mark.svg" width="32" height="32" align="middle" alt=""> EvalProof
 
 Verify your LLM datasets and evaluation artifacts before you trust the results.
 
@@ -8,17 +8,27 @@ EvalProof is not an evaluation framework, benchmark runner, prompt optimizer, ob
 
 ## Install
 
-Install from a source checkout:
+Install this project from the [mertsparlak/EvalProof](https://github.com/mertsparlak/EvalProof)
+source repository in a fresh virtual environment. The package named
+`evalproof` on PyPI belongs to a different project; do not use
+`pip install evalproof` to install this tool.
 
 ```powershell
-python -m pip install .
+git clone https://github.com/mertsparlak/EvalProof.git
+cd EvalProof
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
 ```
 
 For local Parquet datasets, install the optional reader:
 
 ```powershell
-python -m pip install ".[parquet]"
+.\.venv\Scripts\python.exe -m pip install ".[parquet]"
 ```
+
+On macOS or Linux, use `.venv/bin/python` instead of
+`.\.venv\Scripts\python.exe`. Activate the environment or run its
+`evalproof` executable directly.
 
 The base package does not require PyArrow. Without the extra, discovered Parquet
 files are reported as skipped with an optional-dependency diagnostic. The reader
@@ -36,6 +46,27 @@ python -m pip install -e .
 ```
 
 ## First Scan
+
+Run the local desktop preflight with `evalproof gui`. It uses the same
+scanner as the CLI. Choose a folder or one or more files, apply any split
+and input mappings, and select the rules to run. The results tab shows
+findings and coverage and can export the complete JSON report. The desktop
+entry point requires a Python installation with Tcl/Tk.
+
+In the desktop **Compare** tab, choose a baseline and a candidate JSON
+report, both profile or both scan. Inspect the differences and coverage
+limits, then export the full comparison if needed. The datasets are not
+opened again.
+
+To choose literal files from the CLI, use one `--file` per input:
+
+```shell
+evalproof scan ./data --file "train.jsonl" --file "test[1].jsonl" --json --output report.json
+```
+
+Use explicit split and input mappings to check repeated model inputs across
+splits, source group isolation, or conflicting single-label training targets.
+See [Explicit Dataset Inputs](docs/02-architecture/configuration-and-schema.md#explicit-dataset-inputs).
 
 ### Dataset Profile Contract
 
@@ -66,6 +97,26 @@ Category values are hashed by default. Only explicit expose_values: true include
 raw scalar categories in the report; this does not enable raw prompt or ID
 evidence elsewhere. See the [measurement definitions](docs/02-architecture/project-index.md#dataset-measurement-calculations)
 for denominators, unsupported shapes and empty values.
+
+### Compare Dataset Versions
+
+```powershell
+evalproof profile dataset-v1 --json --output reports/v1-profile.json
+evalproof profile dataset-v2 --json --output reports/v2-profile.json
+evalproof compare reports/v1-profile.json reports/v2-profile.json
+evalproof compare reports/v1-profile.json reports/v2-profile.json --json --output reports/diff.json
+```
+
+Compare reads two profile reports without reopening the datasets. It shows
+changes in comparable measurements and their populations, including duplicate
+rates and sample ID coverage. Partial observations have no numeric delta.
+For two scan reports, the same command compares exact split-input overlap
+when both scans selected `contamination.split_input_overlap` and their
+projections and coverage match. Other rule totals are observations only.
+Comparisons do not fail CI for changes.
+
+`evalproof_comparison.json` is ignored by default dataset discovery. Keep
+comparison reports with other filenames outside the dataset directory.
 
 ### Local Dataset Card
 
@@ -147,6 +198,16 @@ Near-duplicate contamination:
 - `contamination.train_eval_near_duplicate`
 - `contamination.duplicate_eval_near_duplicate`
 - `contamination.duplicate_train_near_duplicate`
+
+When a dataset stores the rendered prompt and per-example input separately,
+the [experimental template-aware profile](docs/02-architecture/configuration-and-schema.md#similarity-defaults)
+can label a train/eval near match as input overlap, shared template, or needing
+review. It is off by default and does not change candidate discovery.
+
+The separate [declared-question profile](docs/02-architecture/configuration-and-schema.md#similarity-defaults)
+retrieves cross-split candidates from a declared question field and reports
+choice and math differences separately. It is also off by default and
+produces review findings rather than automatic leakage claims.
 
 Trust and safety checks:
 

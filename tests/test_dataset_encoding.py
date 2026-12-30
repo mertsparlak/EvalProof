@@ -116,6 +116,18 @@ def test_invalid_tail_is_audited_past_row_limit(tmp_path):
     assert len(report["findings"]) == 1
 
 
+@pytest.mark.parametrize("prefix", [b"\xef\xbb\xbf", b"a" * (1024 * 1024 - 1) + b"\xe2"],
+                         ids=["after-bom", "across-chunks"])
+def test_streaming_utf8_offsets_match_whole_file_decode(tmp_path, prefix):
+    raw = prefix + b"\xff"
+    with pytest.raises(UnicodeDecodeError) as error:
+        raw.decode("utf-8")
+    _, report = scan(tmp_path, raw)
+    assert report["findings"][0]["evidence"]["invalid_utf8_range"] == {
+        "offset": error.value.start, "length": error.value.end - error.value.start,
+    }
+
+
 def test_encoding_findings_are_deterministic(tmp_path, monkeypatch):
     raw = b"private content\x00\xff"
     first = scan(tmp_path, raw)[1]

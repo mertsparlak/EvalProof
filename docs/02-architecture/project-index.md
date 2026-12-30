@@ -407,6 +407,25 @@ Exact Jaccard still uses complete shingle sets. Candidate recall is approximate;
 determinism does not imply exhaustive discovery. Cross-process tests must vary
 `PYTHONHASHSEED`; same-process repeated scans alone do not prove this contract.
 
+When template-aware cross-split verification is active, the project index
+stores bounded input observations by the existing similarity item ID.
+These are private to the scan and do not change MinHash, Jaccard, or exact
+input hashes. The scan-wide budget charges input characters plus 16 units
+per input token, up to 16,000,000 units. If exhausted, all observations are
+discarded so results cannot depend on artifact traversal order. The
+[cross-split rule](../03-rule-design/contamination-rules.md#template-aware-opt-in)
+owns classification; only report-safe scores and locations are emitted.
+
+The separate declared-question profile builds a second similarity index
+from the first declared scalar slot. Keep private question, choice and
+token observations by similarity item ID; each string is bounded to
+4,096 characters and the question to 512 combined prose and math tokens.
+The scan-wide cap is 32,000,000 units: one per input character and 16 per
+stored token, including the operator subsequence.
+Exhaustion discards the entire optional index. If no selected rule needs
+rendered similarity while this profile is active, the rendered index is
+not populated.
+
 ## Artifact Fingerprints
 
 Artifact fingerprints are `sha256` hashes over normalized artifact content.

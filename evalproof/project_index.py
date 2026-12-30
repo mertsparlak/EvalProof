@@ -1,6 +1,8 @@
 """Project Index for derived, deterministic cross-artifact facts and indexing."""
 
 import csv
+import codecs
+from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -21,9 +23,12 @@ except ImportError:
 from evalproof.artifact import Artifact
 from evalproof.parquet import iter_parquet_rows, OptionalDependencyMissing, UnsupportedParquetSchema, ParquetReadError
 from evalproof.config import Config, ConfigError, resolve_provenance_source
+from evalproof.declared_input_similarity import DeclaredInput, MAX_OBSERVATION_UNITS, observe_declared_input
 from evalproof.dataset_card import read_dataset_card
+from evalproof.dataset_input import hash_value, input_identity, value_at
 from evalproof.finding import Diagnostic, DiagnosticSeverity, DiagnosticCode, canonical_json_dumps
 from evalproof.similarity import SimilarityCandidate, SimilarityIndex, extract_target_similarity_text
+from evalproof.template_similarity import InputObservation, MAX_STORED_UNITS, observe_input
 
 
 TRIVIAL_LABELS: Set[str] = {"yes", "no", "true", "false"}
@@ -303,12 +308,40 @@ def extract_target_values(row_data: Any, aliases: List[str]) -> Optional[Tuple[s
 
 
 class ProjectIndex:
-    def __init__(self, config: Config, scan_root: Optional[str] = None):
+    def __init__(self, config: Config, scan_root: Optional[str] = None, retain_row_data: bool = True,
+                 observe_cross_split_inputs: bool = True, index_rendered_similarity: bool = True):
         self.config = config
         self.scan_root = scan_root
+        self.retain_row_data = retain_row_data
+        self._index_rendered_similarity = index_rendered_similarity
+        self._index_declared_similarity = observe_cross_split_inputs and config.similarity.declared_input_candidates
         self.artifacts_by_path: Dict[str, Artifact] = {}
         self.artifacts_by_role: Dict[str, List[Artifact]] = {}
         self.rows_by_artifact: Dict[str, List[RowRecord]] = {}
+        self.input_selections = {a.path: a.model_input for a in config.artifacts if a.model_input is not None}
+        self._template_fields = {
+            path: selection.fields[0] for path, selection in self.input_selections.items()
+            if len(selection.fields) == 1 and selection.message_field is None
+        } if config.similarity.template_aware and observe_cross_split_inputs else {}
+        self.template_inputs: dict[str, InputObservation] = {}
+        self.template_input_budget_exhausted = False
+        self._template_input_units = 0
+        self._declared_fields = {
+            path: selection.fields for path, selection in self.input_selections.items()
+            if len(selection.fields) in (1, 2) and selection.message_field is None
+        } if self._index_declared_similarity else {}
+        self.declared_input_similarity_index = None
+        self.declared_similarity_inputs: dict[str, DeclaredInput] = {}
+        self.declared_input_budget_exhausted = False
+        self._declared_input_units = 0
+        self.input_hashes: Dict[str, List[Tuple[int, str]]] = {}
+        self.input_exclusions: Dict[str, Counter] = {}
+        self.group_fields = {a.path: a.group_field for a in config.artifacts if a.group_field is not None}
+        self.group_hashes: Dict[str, List[Tuple[int, str]]] = {}
+        self.group_exclusions: Dict[str, Counter] = {}
+        self.training_targets = {a.path: a.training_target for a in config.artifacts if a.training_target is not None}
+        self.training_label_hashes: Dict[str, List[Tuple[int, Tuple[str, str]]]] = {}
+        self.training_label_exclusions: Dict[str, Counter] = {}
         self.record_hashes: Dict[str, List[Tuple[str, int]]] = {}  # hash -> [(path, row_num)]
         self.answer_records: List[AnswerRecord] = []
         self.artifact_fingerprints: Dict[str, str] = {}
@@ -328,17 +361,27 @@ class ProjectIndex:
             num_hashes=sim_cfg.num_hashes,
             bands=sim_cfg.bands,
             threshold=sim_cfg.threshold,
+            store_text=retain_row_data,
         )
 
-    def build(self, artifacts: List[Artifact]):
+    def build(self, artifacts: List[Artifact], on_artifact=None):
         """Index derived facts across all candidate artifacts."""
         self._similarity_candidates_cache.clear()
+        self.template_inputs.clear()
+        self.template_input_budget_exhausted = False
+        self._template_input_units = 0
+        self.declared_input_similarity_index = (
+            SimilarityIndex(store_text=False) if self._index_declared_similarity else None
+        )
+        self.declared_similarity_inputs.clear()
+        self.declared_input_budget_exhausted = False
+        self._declared_input_units = 0
         self.eval_metadata.clear()
         self.eval_metadata_locations.clear()
         self.encoding_issues.clear()
         self.provenance_sources.clear()
         self.dataset_cards.clear()
-        for art in artifacts:
+        for position, art in enumerate(artifacts, start=1):
             self.artifacts_by_path[art.path] = art
             for r in art.roles:
                 self.artifacts_by_role.setdefault(r, []).append(art)
@@ -361,10 +404,14 @@ class ProjectIndex:
                     )
                     self.diagnostics.append(diag)
                     art.diagnostics.append(diag)
+                    if on_artifact is not None:
+                        on_artifact({"stage": "index", "completed": position, "total": len(artifacts), "path": art.path})
                     continue
 
             # Process artifact content and fingerprints
             self._index_artifact_content(art)
+            if on_artifact is not None:
+                on_artifact({"stage": "index", "completed": position, "total": len(artifacts), "path": art.path})
 
         self._index_provenance_sources()
         self._index_dataset_cards()
@@ -522,6 +569,9 @@ class ProjectIndex:
             self._index_parquet(art)
             return
         dataset_roles = {"training_dataset", "evaluation_dataset", "benchmark_dataset"}
+        if art.format == "jsonl" and art.roles.intersection(dataset_roles) and "configuration" not in art.roles:
+            self._index_jsonl_streaming(art)
+            return
         if art.roles.intersection(dataset_roles) and "configuration" not in art.roles:
             text, issue = art.read_validated_dataset_text()
             if issue is not None:
@@ -557,6 +607,136 @@ class ProjectIndex:
         elif art.format == "toml":
             self._index_toml(art, text)
 
+    def _audit_streaming_dataset_bytes(self, art: Artifact) -> Optional[Dict[str, Any]]:
+        """Validate bytes in bounded chunks while preserving encoding evidence."""
+        digest = hashlib.sha256()
+        byte_count = 0
+        nul_count = 0
+        nul_offsets: List[int] = []
+        invalid_range = None
+        decoder = codecs.getincrementaldecoder("utf-8")("strict")
+        try:
+            with open(art.full_disk_path, "rb") as handle:
+                while True:
+                    chunk = handle.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    chunk_start = byte_count
+                    byte_count += len(chunk)
+                    if nul_count < 20:
+                        start = 0
+                        while True:
+                            offset = chunk.find(b"\x00", start)
+                            if offset < 0:
+                                break
+                            nul_count += 1
+                            if len(nul_offsets) < 20:
+                                nul_offsets.append(chunk_start + offset)
+                            start = offset + 1
+                    else:
+                        nul_count += chunk.count(b"\x00")
+                    if invalid_range is None:
+                        pending = len(decoder.getstate()[0])
+                        try:
+                            decoder.decode(chunk, final=False)
+                        except UnicodeDecodeError as error:
+                            invalid_range = {
+                                "offset": chunk_start - pending + error.start,
+                                "length": error.end - error.start,
+                            }
+            if invalid_range is None:
+                pending = len(decoder.getstate()[0])
+                try:
+                    decoder.decode(b"", final=True)
+                except UnicodeDecodeError as error:
+                    invalid_range = {"offset": byte_count - pending + error.start, "length": error.end - error.start}
+        except OSError:
+            raise
+        if invalid_range is None and nul_count == 0:
+            return None
+        return {
+            "artifact_path": art.path,
+            "byte_hash": "sha256:" + digest.hexdigest(),
+            "byte_count": byte_count,
+            "invalid_utf8_range": invalid_range,
+            "nul_byte_count": nul_count,
+            "sample_nul_offsets": nul_offsets,
+            "nul_offsets_truncated": nul_count > len(nul_offsets),
+        }
+
+    def _index_jsonl_streaming(self, art: Artifact):
+        """Index large JSONL datasets without materializing the file or raw rows."""
+        issue = self._audit_streaming_dataset_bytes(art)
+        if issue is not None:
+            self.encoding_issues[art.path] = issue
+            diag = Diagnostic(
+                severity=DiagnosticSeverity.WARNING.value,
+                code=DiagnosticCode.ARTIFACT_INVALID_TEXT_ENCODING.value,
+                message="Dataset contains invalid UTF-8 or NUL bytes; text indexing skipped.",
+                path=art.path, details=issue,
+            )
+            self.diagnostics.append(diag)
+            art.diagnostics.append(diag)
+            return
+        valid_rows: List[RowRecord] = []
+        normalized_rows = hashlib.sha256()
+        row_count = 0
+        limit_reported = False
+        first_row = True
+        try:
+            with open(art.full_disk_path, "r", encoding="utf-8-sig", errors="strict", newline="") as handle:
+                for idx, line in enumerate(handle, start=1):
+                    if "\x00" in line:
+                        raise ValueError("NUL byte")
+                    s_line = line.strip()
+                    if not s_line:
+                        continue
+                    try:
+                        parsed = json.loads(s_line)
+                    except Exception as err:
+                        diag = Diagnostic(
+                            severity=DiagnosticSeverity.WARNING.value,
+                            code=DiagnosticCode.ARTIFACT_ROW_PARSE_FAILED.value,
+                            message=f"Failed to parse row {idx} as JSONL.",
+                            path=art.path, row=idx,
+                            details={"format": "jsonl", "error": type(err).__name__},
+                        )
+                        self.diagnostics.append(diag)
+                        art.diagnostics.append(diag)
+                        continue
+                    if row_count >= self.config.limits.max_rows_per_artifact:
+                        if not limit_reported:
+                            limit_reported = True
+                            diag = Diagnostic(
+                                severity=DiagnosticSeverity.WARNING.value,
+                                code=DiagnosticCode.ARTIFACT_ROW_LIMIT_REACHED.value,
+                                message=f"Row count reached configured limit of {self.config.limits.max_rows_per_artifact}.",
+                                path=art.path, row=idx,
+                                details={"limit_name": "limits.max_rows_per_artifact", "configured_limit": self.config.limits.max_rows_per_artifact},
+                            )
+                            self.diagnostics.append(diag)
+                            art.diagnostics.append(diag)
+                        break
+                    r_hash = compute_row_hash(parsed)
+                    row_data = parsed if self.retain_row_data else None
+                    valid_rows.append(RowRecord(art.path, idx, row_data, r_hash))
+                    self.record_hashes.setdefault(r_hash, []).append((art.path, idx))
+                    if not first_row:
+                        normalized_rows.update(b"\n")
+                    normalized_rows.update(canonical_json_dumps(normalize_row_data(parsed)).encode("utf-8"))
+                    first_row = False
+                    self._index_row_for_similarity(art, idx, parsed, r_hash)
+                    self._index_dataset_contracts(art.path, idx, parsed)
+                    if self.retain_row_data:
+                        self._check_answer_extraction(art, idx, parsed)
+                        self._extract_metric_records_from_source(art, parsed, f"rows[{idx}]")
+                    row_count += 1
+        except (UnicodeDecodeError, ValueError):
+            raise OSError(f"Could not safely index dataset '{art.path}' after byte validation.") from None
+        self.rows_by_artifact[art.path] = valid_rows
+        self.artifact_fingerprints[art.path] = "sha256:" + normalized_rows.hexdigest()
+
     def _index_parquet(self, art: Artifact):
         rows = []
         digest = hashlib.sha256()
@@ -582,6 +762,7 @@ class ProjectIndex:
                 rows.append(RowRecord(art.path, row_num, parsed, row_hash))
                 self.record_hashes.setdefault(row_hash, []).append((art.path, row_num))
                 self._index_row_for_similarity(art, row_num, parsed, row_hash)
+                self._index_dataset_contracts(art.path, row_num, parsed)
                 self._check_answer_extraction(art, row_num, parsed)
                 self._extract_metric_records_from_source(art, parsed, f"rows[{row_num}]")
         except (OptionalDependencyMissing, UnsupportedParquetSchema, ParquetReadError) as error:
@@ -658,6 +839,7 @@ class ProjectIndex:
 
             # Index into Similarity Engine
             self._index_row_for_similarity(art, idx, parsed, r_hash)
+            self._index_dataset_contracts(art.path, idx, parsed)
 
             # Check answer extraction
             self._check_answer_extraction(art, idx, parsed)
@@ -734,6 +916,8 @@ class ProjectIndex:
 
             # Index into Similarity Engine
             self._index_row_for_similarity(art, row_idx, parsed_obj, r_hash)
+            if art.path in self.input_selections or art.path in self.group_fields:
+                self._index_dataset_contracts(art.path, row_idx, dict(zip(clean_header, row)))
 
             # Check answer extraction
             self._check_answer_extraction(art, row_idx, parsed_obj)
@@ -848,17 +1032,72 @@ class ProjectIndex:
                 valid_rows.append(rec)
                 self.record_hashes.setdefault(r_hash, []).append((art.path, idx))
                 self._index_row_for_similarity(art, idx, item, r_hash)
+                self._index_dataset_contracts(art.path, idx, item)
                 self._check_answer_extraction(art, idx, item)
                 self._extract_metric_records_from_source(art, item, f"{rows_field_key}[{idx}]")
 
             self.rows_by_artifact[art.path] = valid_rows
 
+    def _index_dataset_contracts(self, path: str, row_num: int, row_data: Any):
+        group_field = self.group_fields.get(path)
+        if group_field is not None:
+            group = value_at(row_data, group_field)
+            if group is None:
+                self.group_exclusions.setdefault(path, Counter())["missing"] += 1
+            elif isinstance(group, str) and not group.strip():
+                self.group_exclusions.setdefault(path, Counter())["blank"] += 1
+            elif isinstance(group, bool) or not isinstance(group, (str, int)):
+                self.group_exclusions.setdefault(path, Counter())["unsupported"] += 1
+            else:
+                self.group_hashes.setdefault(path, []).append((row_num, hash_value(group)))
+
+        selection = self.input_selections.get(path)
+        if selection is None:
+            return
+        digest, excluded = input_identity(row_data, selection)
+        if excluded is not None:
+            self.input_exclusions.setdefault(path, Counter())[excluded] += 1
+        else:
+            self.input_hashes.setdefault(path, []).append((row_num, digest))
+        target = self.training_targets.get(path)
+        if target is None:
+            return
+        label = value_at(row_data, target.field)
+        if excluded is not None:
+            reason = excluded + "_input"
+        elif label is None:
+            reason = "missing"
+        elif not isinstance(label, str):
+            reason = "unsupported"
+        elif label not in target.values:
+            reason = "outside_label_vocabulary"
+        else:
+            self.training_label_hashes.setdefault(path, []).append((row_num, (digest, hash_value(label))))
+            return
+        self.training_label_exclusions.setdefault(path, Counter())[reason] += 1
+
     def _index_row_for_similarity(self, art: Artifact, row_num: int, row_data: Any, r_hash: str):
         """Index dataset row text into Similarity Engine for near-duplicate checks."""
         if not self.config.similarity.enabled:
             return
-        row_str = extract_target_similarity_text(row_data, self.config.similarity)
         item_id = f"{art.path}:row:{row_num}"
+        fields = self._declared_fields.get(art.path)
+        if self.declared_input_similarity_index is not None and fields and isinstance(row_data, dict):
+            self._index_declared_row(art, row_num, row_data, item_id, fields)
+        if not self._index_rendered_similarity:
+            return
+        row_str = extract_target_similarity_text(row_data, self.config.similarity)
+        field = self._template_fields.get(art.path)
+        if field is not None and not self.template_input_budget_exhausted and isinstance(row_data, dict):
+            observation = observe_input(row_str, row_data.get(field))
+            if observation is not None:
+                self._template_input_units += len(observation.payload) + 16 * len(observation.tokens)
+                if self._template_input_units > MAX_STORED_UNITS:
+                    # Clear all observations so a budget limit cannot make traversal order affect classification.
+                    self.template_inputs.clear()
+                    self.template_input_budget_exhausted = True
+                else:
+                    self.template_inputs[item_id] = observation
         self.similarity_index.add_item(
             item_id=item_id,
             text=row_str,
@@ -869,6 +1108,26 @@ class ProjectIndex:
                 "exact_hash": r_hash,
                 "similarity_discriminator": compute_similarity_discriminator(row_data),
             },
+        )
+
+    def _index_declared_row(self, art, row_num, row_data, item_id, fields):
+        values = [row_data.get(field) for field in fields]
+        if any(value is None for value in values):
+            return
+        observation = observe_declared_input(*values)
+        if observation is None:
+            return
+        self._declared_input_units += observation.size
+        if self._declared_input_units > MAX_OBSERVATION_UNITS:
+            # Discard the entire optional index so traversal order cannot affect partial results.
+            self.declared_input_similarity_index = None
+            self.declared_similarity_inputs.clear()
+            self.declared_input_budget_exhausted = True
+            return
+        self.declared_similarity_inputs[item_id] = observation
+        self.declared_input_similarity_index.add_item(
+            item_id, observation.question,
+            {"path": art.path, "row_number": row_num, "roles": list(art.roles)},
         )
 
     def _check_answer_extraction(self, art: Artifact, row_num: int, row_data: Any):

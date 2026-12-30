@@ -123,3 +123,19 @@ def test_default_report_file_does_not_affect_large_second_scan(tmp_path):
 
     assert first_report == second_report
     assert second_report["summary"]["artifacts_scanned"] == 2
+
+
+def test_near_duplicate_report_surfaces_a_relevant_bucket_limit(tmp_path):
+    rule = "contamination.train_eval_near_duplicate"
+    train = [json.dumps({"id": i, "prompt": "The same repeated handbook entry."}) for i in range(101)]
+    write_jsonl(tmp_path / "train.jsonl", train)
+    write_jsonl(tmp_path / "test.jsonl", [json.dumps({"prompt": "The same repeated handbook entry."})])
+    output = tmp_path.parent / "dense-bucket-report.json"
+
+    assert main(["scan", str(tmp_path), "--rules", rule, "--json", "--output", str(output)]) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    coverage = report["scan"]["rule_coverage"][rule]
+    assert coverage["status"] == "partial"
+    assert coverage["indexed_rows"] == {"test.jsonl": 1, "train.jsonl": 101}
+    assert coverage["candidate_pairs"] == 0
+    assert coverage["skipped_buckets"] == [{"members": 102, "bucket_count": 16}]

@@ -2,6 +2,8 @@
 
 from evalproof.rule_engine import default_registry
 from evalproof.rules.train_eval_overlap import TrainEvalOverlapRule
+from evalproof.rules.split_input_overlap import SplitGroupOverlapRule, SplitInputOverlapRule
+from evalproof.rules.training_label_inconsistency import TrainingLabelInconsistencyRule
 from evalproof.rules.duplicate_eval_sample import DuplicateEvalSampleRule
 from evalproof.rules.rag_answer_leakage import RagAnswerLeakageRule
 from evalproof.rules.missing_repro_metadata import MissingReproMetadataRule
@@ -32,6 +34,9 @@ from evalproof.rules.provenance import RequiredProvenanceMetadataRule, ManifestF
 
 def register_mvp_rules():
     default_registry.register(TrainEvalOverlapRule())
+    default_registry.register(SplitInputOverlapRule())
+    default_registry.register(SplitGroupOverlapRule())
+    default_registry.register(TrainingLabelInconsistencyRule())
     default_registry.register(DuplicateEvalSampleRule())
     default_registry.register(RagAnswerLeakageRule())
     default_registry.register(MissingReproMetadataRule())

@@ -21,6 +21,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from evalproof.cli import main as evalproof_main
+from evalproof.rule_engine import default_registry
 
 # Explicit calibration mappings, not product-side schema inference.
 CASES = [
@@ -154,8 +155,8 @@ def run(output, fetch=False):
             if code not in ((0, 1) if command == "scan" else (0,)):
                 raise ValueError(f"{command} failed with exit code {code}")
             report = json.loads(report_path.read_text(encoding="utf-8"))
-            if command == "scan" and len(report["scan"]["rules"]["ids"]) != 29:
-                raise ValueError("Calibration requires all 29 release rules")
+            if command == "scan" and report["scan"]["rules"]["ids"] != [rule.id for rule in default_registry.get_all_rules()]:
+                raise ValueError("Calibration requires every registered rule")
             report[command].pop("started_at")
             report[command].pop("completed_at")
             reports[command] = {"exit_code": code, "summary": report["summary"],

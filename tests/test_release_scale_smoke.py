@@ -26,7 +26,7 @@ def test_100k_row_scan_and_profile(tmp_path):
     scan_seconds = time.perf_counter() - started
     report = json.loads(scan_output.read_text(encoding="utf-8"))
     assert report["diagnostics"] == []
-    assert len(report["scan"]["rules"]["ids"]) == 29
+    assert len(report["scan"]["rules"]["ids"]) == 32
     assert sum(item["rows_indexed"] for item in report["scan"]["artifacts"]) == 100000
     overlap = [f for f in report["findings"] if f["rule_id"] == "contamination.train_eval_overlap"]
     assert len(overlap) == 1

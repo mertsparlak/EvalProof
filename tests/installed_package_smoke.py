@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 import evalproof
@@ -17,6 +19,7 @@ import evalproof
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--parquet", action="store_true")
+    parser.add_argument("--gui", action="store_true", help="Also exercise Tk and the desktop worker on a display.")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     assert not Path(evalproof.__file__).resolve().is_relative_to(repo)
@@ -30,9 +33,11 @@ def main():
         return result.stdout
     run(["--help"], 0)
     run(["profile", "--help"], 0)
+    run(["compare", "--help"], 0)
+    run(["gui", "--help"], 0)
     listing = run(["rules"], 0)
-    ids = [line.split(" | ")[0][2:] for line in listing.splitlines() if line.startswith("- ")]
-    assert len(ids) == 29 and ids == sorted(set(ids))
+    ids = re.findall(r"^\[\d+\] (\S+)$", listing, flags=re.MULTILINE)
+    assert len(ids) == 32 and ids == sorted(set(ids))
     run(["rules", "--unknown"], 2)
     with tempfile.TemporaryDirectory(prefix="evalproof-wheel-smoke-") as directory:
         root = Path(directory)
@@ -42,6 +47,9 @@ def main():
             report = json.loads(report_path.read_text(encoding="utf-8"))
             assert report["tool"]["version"] == expected
             assert report["schema_version"] == "1.0"
+        scan_comparison = json.loads(run(["compare", root / "0.json", root / "1.json", "--json"], 0))
+        assert scan_comparison["comparison"]["input_type"] == "scan"
+        assert scan_comparison["summary"]["rule_observation"] == {"observed_only": 32}
         project = root / "dataset"
         project.mkdir()
         profile_output = root / "profile.json"
@@ -49,6 +57,10 @@ def main():
         profile = json.loads(profile_output.read_text(encoding="utf-8"))
         assert profile["report_type"] == "profile" and "findings" not in profile
         assert profile["tool"]["version"] == expected
+        comparison = json.loads(run(["compare", profile_output, profile_output, "--json"], 0))
+        assert comparison["report_type"] == "comparison"
+        assert comparison["tool"]["version"] == expected
+        assert not comparison["changes"]
         output = root / "parquet-report.json"
         if args.parquet:
             import pyarrow as pa
@@ -86,7 +98,97 @@ def main():
         card_report = json.loads(card_output.read_text(encoding="utf-8"))
         assert not card_report["findings"] and not card_report["diagnostics"]
         assert "private" not in json.dumps(card_report)
+        if args.gui:
+            smoke_gui(root)
     print(f"Installed {expected} {'parquet' if args.parquet else 'base'} smoke passed outside checkout")
+
+
+def smoke_gui(root):
+    import tkinter as tk
+    from tkinter import ttk
+
+    from evalproof.desktop import Desktop
+
+    dataset = root / "desktop-input"
+    dataset.mkdir()
+    chosen = dataset / "train-t\u00fcrk[1].jsonl"
+    chosen.write_text('{"prompt":"selected fixture"}\n', encoding="utf-8")
+    (dataset / "train-t\u00fcrk1.jsonl").write_bytes(b"\xff")
+    scan_reports = (root / "0.json", root / "1.json")
+    profile_project = root / "desktop-profile"
+    profile_project.mkdir()
+    profile_reports = tuple(root / f"desktop-profile-{side}.json" for side in ("before", "after"))
+    for count, report in enumerate(profile_reports, 1):
+        (profile_project / "train.jsonl").write_text('{"question":"fixture"}\n' * count, encoding="utf-8")
+        assert main_for_smoke("profile", profile_project, "--json", "--output", report) == 0
+
+    expected = root / "expected-comparison.json"
+    exported = root / "exported-comparison.json"
+
+    class Dialogs:
+        @staticmethod
+        def asksaveasfilename(**options):
+            return str(exported)
+
+        @staticmethod
+        def showerror(title, message, **options):
+            raise AssertionError(f"{title}: {message}")
+
+    def wait(app):
+        deadline = time.monotonic() + 30
+        while app.process is not None and time.monotonic() < deadline:
+            app.window.update()
+            time.sleep(0.02)
+        if app.process is not None:
+            app.cancel()
+            app.process.wait(timeout=5)
+            raise AssertionError("Timed out waiting for the installed desktop worker.")
+
+    window = tk.Tk()
+    window.withdraw()
+    app = None
+    try:
+        app = Desktop(window, tk, ttk, (Dialogs, Dialogs))
+        app.open_inputs(dataset, [str(chosen)])
+        app.start()
+        wait(app)
+        assert app.report["scan"]["artifacts"][0]["path"] == chosen.name
+        assert len(app.report["scan"]["artifacts"]) == 1
+        assert not app.report["diagnostics"]
+        print("Installed Tk desktop scan passed")
+
+        app.tabs.select(app.compare_tab)
+        for kind, paths in (("profile", profile_reports), ("scan", scan_reports)):
+            assert main_for_smoke("compare", *paths, "--json", "--output", expected) == 0
+            app.compare.paths[:] = paths
+            app.compare.update_selection()
+            app.start_compare()
+            wait(app)
+            assert app.compare.view.kind == kind
+            assert app.compare.table.get_children() and app.report is not None
+            app.compare.export()
+            assert exported.read_bytes() == expected.read_bytes()
+        app.start_compare()
+        app.cancel()
+        wait(app)
+        assert app.compare.view is None and app.status.get() == "Comparison cancelled"
+        print("Installed Tk profile and scan comparisons, export parity, and cancellation passed")
+    finally:
+        if app is not None:
+            app.compare.release()
+            if app.scratch is not None:
+                app.scratch.cleanup()
+        window.destroy()
+    reopened = tk.Tk()
+    reopened.withdraw()
+    Desktop(reopened, tk, ttk, (Dialogs, Dialogs)).close()
+    print("Installed Tk desktop reopen passed")
+
+
+def main_for_smoke(*args):
+    from evalproof.cli import main
+
+    return main(list(map(str, args)))
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 """contamination.duplicate_eval_near_duplicate rule implementation."""
 
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Tuple
 
 from evalproof.finding import Confidence, Finding, Location, Severity
 from evalproof.rule_engine import Rule, ScanContext
-from evalproof.rules._evidence import cap_evidence_items
+from evalproof.rules._evidence import add_bounded_sample
 
 RULE_ID = "contamination.duplicate_eval_near_duplicate"
 
@@ -58,10 +58,9 @@ class DuplicateEvalNearDuplicateRule(Rule):
             return []
 
         threshold = ctx.config.similarity.threshold
-        candidates = ctx.project_index.get_similarity_candidates(threshold=threshold)
         eval_roles = {"evaluation_dataset", "benchmark_dataset"}
+        candidates = ctx.iter_near_duplicates(self.id, eval_roles, eval_roles)
         groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        emitted_pairs: Set[Tuple[str, str]] = set()
 
         for cand in candidates:
             src_meta = cand.metadata.get("source_metadata", {})
@@ -88,11 +87,6 @@ class DuplicateEvalNearDuplicateRule(Rule):
             row_a = src_meta.get("row_number", 1)
             path_b = tgt_meta.get("path", cand.target_id)
             row_b = tgt_meta.get("row_number", 1)
-            pair_key = (min(cand.source_id, cand.target_id), max(cand.source_id, cand.target_id))
-            if pair_key in emitted_pairs:
-                continue
-            emitted_pairs.add(pair_key)
-
             source, target = (path_a, row_a), (path_b, row_b)
             if source > target:
                 source, target = target, source
@@ -106,22 +100,20 @@ class DuplicateEvalNearDuplicateRule(Rule):
             }
             group = groups.setdefault(
                 artifact_pair,
-                {"pairs": {}, "rows": set(), "max_similarity_score": sim_score},
+                {"pairs": [], "count": 0, "rows": set(), "max_similarity_score": sim_score},
             )
-            sample_key = (
-                sample["source_path"], sample["source_row"],
-                sample["target_path"], sample["target_row"],
-            )
-            group["pairs"][sample_key] = sample
+            group["count"] += 1
+            add_bounded_sample(group["pairs"], sample, _sample_sort_key)
             group["rows"].update({(path_a, row_a), (path_b, row_b)})
             group["max_similarity_score"] = max(group["max_similarity_score"], sim_score)
 
         findings: List[Finding] = []
         for artifact_pair in sorted(groups):
             group = groups[artifact_pair]
-            all_pairs = sorted(group["pairs"].values(), key=_sample_sort_key)
-            sample_pairs, evidence_truncated = cap_evidence_items(all_pairs)
-            first = all_pairs[0]
+            sample_pairs = group["pairs"]
+            pair_count = group["count"]
+            evidence_truncated = pair_count > len(sample_pairs)
+            first = sample_pairs[0]
             path_a = artifact_pair[0]
             path_b = artifact_pair[-1]
             loc_a = Location(role="primary", path=path_a, row=first["source_row"] if first["source_path"] == path_a else first["target_row"])
@@ -129,7 +121,7 @@ class DuplicateEvalNearDuplicateRule(Rule):
             max_score = group["max_similarity_score"]
             evidence = {
                 "artifact_paths": list(artifact_pair),
-                "near_duplicate_pair_count": len(all_pairs),
+                "near_duplicate_pair_count": pair_count,
                 "affected_row_count": len(group["rows"]),
                 "max_similarity_score": max_score,
                 "configured_threshold": threshold,
@@ -148,7 +140,7 @@ class DuplicateEvalNearDuplicateRule(Rule):
                     title=self.title,
                     message=(
                         f"Near-duplicate evaluation records found in {len(artifact_pair)} artifact(s): "
-                        f"{len(all_pairs)} candidate pairs across {len(group['rows'])} rows "
+                        f"{pair_count} candidate pairs across {len(group['rows'])} rows "
                         f"(highest similarity score: {max_score:.4f})."
                     ),
                     impact="Near-duplicate samples can overweight repeated cases and distort evaluation metrics.",

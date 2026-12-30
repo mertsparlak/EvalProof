@@ -54,6 +54,7 @@ DEFAULT_EXCLUDES: List[str] = [
     "coverage/**",
     "evalproof_report.json",
     "evalproof_profile.json",
+    "evalproof_comparison.json",
 ]
 
 DEFAULT_FAIL_ON: str = Severity.HIGH.value
@@ -64,6 +65,12 @@ DATASET_SCHEMA_ROLES: Set[str] = {
     "training_dataset",
     "evaluation_dataset",
     "benchmark_dataset",
+}
+
+DATASET_SPLIT_ROLES = {
+    "train": {"training_dataset"},
+    "validation": {"evaluation_dataset", "benchmark_dataset"},
+    "test": {"evaluation_dataset", "benchmark_dataset"},
 }
 
 SCHEMA_FORMAT_EXTENSIONS: Set[str] = {
@@ -129,12 +136,33 @@ class ArtifactProfileSettings:
 
 
 @dataclass
+class ModelInput:
+    fields: tuple[str, ...]
+    message_field: Optional[str] = None
+    message_roles: tuple[str, ...] = ()
+
+    @property
+    def shape(self) -> tuple:
+        return len(self.fields), self.message_roles
+
+
+@dataclass
+class TrainingTarget:
+    field: tuple[str, ...]
+    values: frozenset[str]
+
+
+@dataclass
 class ArtifactOverride:
     path: str
     roles: List[str]
     schema: Optional[ArtifactSchemaContract] = None
     provenance: Optional[ArtifactProvenanceContract] = None
     profile: Optional[ArtifactProfileSettings] = None
+    split: Optional[str] = None
+    model_input: Optional[ModelInput] = None
+    group_field: Optional[tuple[str, ...]] = None
+    training_target: Optional[TrainingTarget] = None
 
 
 @dataclass
@@ -152,6 +180,8 @@ class SimilarityConfig:
     threshold: float = 0.85
     focus_roles: List[str] = field(default_factory=lambda: ["user"])
     focus_fields: List[str] = field(default_factory=lambda: ["prompt", "input", "query", "user", "user_message"])
+    template_aware: bool = False
+    declared_input_candidates: bool = False
 
 
 @dataclass
@@ -331,6 +361,39 @@ def _parse_artifact_provenance(data: Any, path: str, roles: List[str]) -> Artifa
     )
 
 
+def _parse_model_input(data: Any) -> ModelInput:
+    if not isinstance(data, dict) or not data or set(data) - {"fields", "messages"}:
+        raise ConfigError("model_input must contain fields, messages, or both.")
+
+    def names(values, label):
+        if (not isinstance(values, list) or not values
+                or any(not isinstance(value, str) or not value or value != value.strip() for value in values)
+                or len(values) != len(set(values))):
+            raise ConfigError(f"model_input {label} must contain unique, nonblank strings.")
+        return tuple(values)
+
+    fields = names(data["fields"], "fields") if "fields" in data else ()
+    if "messages" not in data:
+        return ModelInput(fields)
+    messages = data["messages"]
+    if not isinstance(messages, dict) or set(messages) != {"field", "roles"}:
+        raise ConfigError("model_input messages must specify field and roles.")
+    field_name, = names([messages["field"]], "messages.field")
+    roles = tuple(sorted(names(messages["roles"], "messages.roles")))
+    if field_name in fields:
+        raise ConfigError("model_input messages.field cannot also be a scalar input field.")
+    return ModelInput(fields, field_name, roles)
+
+
+def _field_path(value: Any) -> tuple[str, ...]:
+    parts = [value] if isinstance(value, str) else value
+    if not isinstance(parts, list) or not parts or any(
+        not isinstance(part, str) or not part or part.strip() != part for part in parts
+    ):
+        raise ConfigError("Expected a field name or a nonempty list of field path components.")
+    return tuple(parts)
+
+
 def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None) -> Config:
     if data is None:
         return Config(config_path=config_path)
@@ -370,7 +433,8 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(item, dict) or "path" not in item or "roles" not in item:
                 raise ConfigError(f"Artifact entry at index {idx} must be an object with 'path' and 'roles'.")
             for key in item:
-                if key not in {"path", "roles", "schema", "provenance", "profile"}:
+                if key not in {"path", "roles", "schema", "provenance", "profile", "split",
+                               "model_input", "group_field", "training_target"}:
                     raise ConfigError(f"Invalid key in artifact entry at index {idx}: '{key}'.")
             path_val = item["path"]
             roles_val = item["roles"]
@@ -394,7 +458,49 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
                 schema = _parse_artifact_schema(item["schema"], posix_path, roles_val, idx)
             provenance = _parse_artifact_provenance(item["provenance"], posix_path, roles_val) if "provenance" in item else None
             profile = _parse_artifact_profile(item["profile"], posix_path, roles_val) if "profile" in item else None
-            cfg.artifacts.append(ArtifactOverride(path=posix_path, roles=roles_val, schema=schema, provenance=provenance, profile=profile))
+            split = item.get("split")
+            if "split" in item and (
+                not isinstance(split, str) or split not in DATASET_SPLIT_ROLES
+                or not roles_val or not set(roles_val).issubset(DATASET_SPLIT_ROLES[split])
+                or Path(posix_path).suffix.lower() not in SCHEMA_FORMAT_EXTENSIONS
+            ):
+                raise ConfigError("Artifact split must be train, validation, or test with compatible structured dataset roles.")
+            model_input = None
+            if "model_input" in item:
+                if split is None:
+                    raise ConfigError("Artifact model_input requires an explicit split.")
+                model_input = _parse_model_input(item["model_input"])
+                if model_input.message_field is not None and Path(posix_path).suffix.lower() == ".csv":
+                    raise ConfigError("CSV model_input supports scalar text fields only.")
+            group_field = None
+            if "group_field" in item:
+                if split is None:
+                    raise ConfigError("Artifact group_field requires an explicit split.")
+                group_field = _field_path(item["group_field"])
+            training_target = None
+            if "training_target" in item:
+                target = item["training_target"]
+                if split != "train" or model_input is None:
+                    raise ConfigError("training_target requires a train split and model_input.")
+                if not isinstance(target, dict) or set(target) != {"field", "values"}:
+                    raise ConfigError("training_target requires field and values.")
+                values = target["values"]
+                if (not isinstance(values, list) or len(values) < 2
+                        or any(not isinstance(value, str) or not value.strip() for value in values)
+                        or len(set(values)) != len(values)):
+                    raise ConfigError("training_target values must contain at least two unique nonblank strings.")
+                training_target = TrainingTarget(_field_path(target["field"]), frozenset(values))
+            cfg.artifacts.append(ArtifactOverride(
+                path=posix_path, roles=roles_val, schema=schema, provenance=provenance,
+                profile=profile, split=split, model_input=model_input, group_field=group_field,
+                training_target=training_target,
+            ))
+        input_shapes = {item.model_input.shape for item in cfg.artifacts if item.model_input is not None}
+        if len(input_shapes) > 1:
+            raise ConfigError("model_input must use the same number of ordered fields and the same message roles across artifacts.")
+        vocabularies = {item.training_target.values for item in cfg.artifacts if item.training_target is not None}
+        if len(vocabularies) > 1:
+            raise ConfigError("Training shards must use a shared training_target label vocabulary.")
 
     # 4. rules
     if "rules" in data:
@@ -463,7 +569,8 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
         if not isinstance(sim_data, dict):
             raise ConfigError("'similarity' must be an object.")
         for key in sim_data:
-            if key not in {"enabled", "shingle_size", "num_hashes", "bands", "threshold", "focus_roles", "focus_fields"}:
+            if key not in {"enabled", "shingle_size", "num_hashes", "bands", "threshold", "focus_roles", "focus_fields",
+                           "template_aware", "declared_input_candidates"}:
                 raise ConfigError(f"Invalid key under 'similarity': '{key}'.")
 
         if "enabled" in sim_data:
@@ -471,6 +578,20 @@ def parse_and_validate_config_dict(data: Any, config_path: Optional[str] = None)
             if not isinstance(val, bool):
                 raise ConfigError("'similarity.enabled' must be a boolean.")
             cfg.similarity.enabled = val
+
+        if "template_aware" in sim_data:
+            val = sim_data["template_aware"]
+            if not isinstance(val, bool):
+                raise ConfigError("'similarity.template_aware' must be a boolean.")
+            cfg.similarity.template_aware = val
+
+        if "declared_input_candidates" in sim_data:
+            val = sim_data["declared_input_candidates"]
+            if not isinstance(val, bool):
+                raise ConfigError("'similarity.declared_input_candidates' must be a boolean.")
+            cfg.similarity.declared_input_candidates = val
+        if cfg.similarity.template_aware and cfg.similarity.declared_input_candidates:
+            raise ConfigError("Choose either 'similarity.template_aware' or 'similarity.declared_input_candidates'.")
 
         if "shingle_size" in sim_data:
             val = sim_data["shingle_size"]
@@ -544,12 +665,14 @@ def load_config(scan_root: str, explicit_config_path: Optional[str] = None) -> C
     return Config(config_path=None)
 
 
-def validate_schema_artifact_paths(scan_root: str, config: Config) -> None:
+def validate_schema_artifact_paths(scan_root: str, config: Config, selected_paths: Optional[Set[str]] = None) -> None:
     """Ensure explicit schema/provenance/profile contracts cannot be silently skipped."""
     from evalproof.discovery import is_pattern_matched
 
     root = Path(scan_root).resolve()
     for override in config.artifacts:
+        if selected_paths is not None and override.path not in selected_paths:
+            continue
         if override.schema is None and override.provenance is None and override.profile is None:
             continue
         label = "Schema" if override.schema is not None else "Provenance" if override.provenance is not None else "Profile"
@@ -560,11 +683,11 @@ def validate_schema_artifact_paths(scan_root: str, config: Config) -> None:
             )
         if not target.exists() or not target.is_file():
             raise ConfigError(f"{label} artifact path does not exist: '{override.path}'.")
-        if is_pattern_matched(override.path, config.exclude):
+        if selected_paths is None and is_pattern_matched(override.path, config.exclude):
             raise ConfigError(
                 f"{label} artifact path is excluded from discovery: '{override.path}'."
             )
-        if not is_pattern_matched(override.path, config.include):
+        if selected_paths is None and not is_pattern_matched(override.path, config.include):
             raise ConfigError(
                 f"{label} artifact path is not included in discovery: '{override.path}'."
             )

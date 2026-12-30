@@ -100,6 +100,8 @@ Schema field types:
 - `similarity.threshold`: number between `0.0` and `1.0`
 - `similarity.focus_roles`: list of strings
 - `similarity.focus_fields`: list of strings
+- `similarity.template_aware`: boolean
+- `similarity.declared_input_candidates`: boolean
 
 Allowed severity strings are `critical`, `high`, `medium`, and `low`.
 
@@ -208,6 +210,73 @@ Default `similarity.focus_roles` is `["user"]`.
 
 Default `similarity.focus_fields` is `["prompt", "input", "query", "user", "user_message"]`.
 
+Default `similarity.template_aware` is `false`. Enable it only for a scan
+where you can declare the complete per-example input separately from the
+rendered prompt. The option affects only
+[`contamination.train_eval_near_duplicate`](../03-rule-design/contamination-rules.md#contaminationtrain_eval_near_duplicate)
+and does not change which text the similarity engine indexes or how it finds
+candidates. For example, with a rendered `prompt` field and a separate string
+`payload` field on both sides:
+
+```yaml
+similarity:
+  template_aware: true
+  focus_fields: [prompt]
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      fields: [payload]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      fields: [payload]
+```
+
+The first opt-in profile uses a single top-level string slot in
+`model_input.fields` with no message selection. Do not map a short question
+alone if variable context, options, or other fields also form the example
+input. The scanner does not infer an input field or strip an inline prompt
+based on formatting. Unverifiable inputs produce review findings; a passing
+CI exit code does not imply that the template-aware coverage was complete.
+
+Default `similarity.declared_input_candidates` is `false`. This separate
+experimental profile uses declared question text for cross-split candidate
+retrieval instead of rendered prompt text. It applies only to
+`contamination.train_eval_near_duplicate`. Use either this profile or
+`template_aware` in a scan, not both; enabling both is invalid configuration.
+To compare both modes, run two scans.
+
+```yaml
+similarity:
+  declared_input_candidates: true
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      fields: [question, choices_text]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      fields: [question, choices_text]
+```
+
+Declare one ordered scalar string field for question text, or two with
+choices as the second string. For a multiple-choice dataset, provide the
+choices as text in their input order; arrays are not implicitly converted.
+Use one uniquely labeled choice per line, such as `A) choice text`, to make
+the short-question and shared-passage checks eligible. Unstructured choice
+text can still have a similarity score without those checks.
+Do not omit per-example context that belongs in the question. Missing,
+non-string, blank, or oversized values are not substituted with rendered
+text. This profile fixes character trigrams, 64 hashes, 16 bands and a
+0.65 question threshold; the ordinary rendered-text settings still apply
+to the other near-duplicate rules.
+
 The similarity configuration applies only to near-duplicate rules. Exact-overlap rules do not use MinHash or LSH.
 
 ## Defaults
@@ -229,6 +298,9 @@ Default excludes:
 - `.cache/**`
 - `target/**`
 - `coverage/**`
+- `evalproof_report.json`
+- `evalproof_profile.json`
+- `evalproof_comparison.json`
 
 Default `ci.fail_on` is `high`.
 
@@ -259,9 +331,8 @@ Invalid configuration is a fatal scan error and must produce a nonzero exit code
 The post-MVP profile command uses the existing config structure and path checks;
 it adds no configuration key in v1.25. Similarity and rule/CI settings do not
 affect calculation execution, but their types remain validated. Dataset selection
-uses the existing artifact roles. The default excludes include both
-evalproof_report.json and evalproof_profile.json. The profile command additionally
-excludes its resolved output path regardless of user exclude overrides, as
+uses the existing artifact roles and [default excludes](#defaults). The
+profile command additionally excludes its resolved output path regardless of user exclude overrides, as
 specified in [CLI Contract](../05-cli-and-reports/cli-contract-and-exit-codes.md#profile-command).
 
 ### Per-Artifact Profile Settings (v1.26)
@@ -289,6 +360,50 @@ rules. No top-level profile key is added.
 roles/formats and invalid values are configuration errors (3), including in scan.
 Raw category exposure is restricted to the named field; there is no global opt-in.
 Measurement definitions belong to [Project Index](project-index.md#dataset-measurement-calculations).
+
+## Explicit Dataset Inputs
+
+A structured dataset artifact may set `split` to `train`, `validation`, or
+`test`. Use the training role for train and an evaluation or benchmark role
+for holdout splits. Shards share the same split value.
+
+`model_input` requires an explicit split and declares the fields the comparison
+will observe. It supports ordered, case-sensitive top-level string `fields`,
+`messages` with a top-level `field` and case-sensitive selected `roles`, or
+both. CSV supports scalar fields only. The comparison uses field position as
+the logical slot, so files can use different physical names. All mappings in a
+scan must agree on the number of scalar slots and the set of selected roles.
+For chat records, message order and role are part of the input. Selected chat
+content must be a string. Check that the projection matches training
+preprocessing before interpreting its result as model-input overlap.
+
+```yaml
+artifacts:
+  - path: train.jsonl
+    roles: [training_dataset]
+    split: train
+    model_input:
+      messages:
+        field: messages
+        roles: [system, user]
+  - path: test.jsonl
+    roles: [evaluation_dataset]
+    split: test
+    model_input:
+      messages:
+        field: messages
+        roles: [system, user]
+```
+
+An explicit split can also declare `group_field`. A string selects a top-level
+key. A list of strings traverses nested objects, such as
+`[metadata, split_group_id]`. All split files should map the same kind of
+provenance group. Choose the unit of independence for the evaluation.
+
+For a single-label training task, use `training_target` with a `field` path
+of the same form and a list of at least two distinct permitted string
+`values`. This requires a train split and a model input. Training shards
+share a label vocabulary. Values are case-sensitive and compared as stored.
 
 ## Design Decisions
 
