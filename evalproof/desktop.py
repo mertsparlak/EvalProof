@@ -16,6 +16,7 @@ from evalproof.artifact import create_artifact_from_file, detect_file_format
 from evalproof.cli import main, write_json_report
 from evalproof.config import ConfigError, load_config, parse_and_validate_config_dict
 from evalproof.desktop_compare import ComparePanel, load_comparison
+from evalproof.desktop_theme import BORDER, FONT, FOCUS, SELECTED, STRIPE, SURFACE, TEXT, apply_theme, insert_row
 from evalproof.discovery import discover_files, select_files
 from evalproof.rule_engine import default_registry
 
@@ -103,35 +104,25 @@ class Desktop:
 
     def build(self):
         tk, ttk = self.tk, self.ttk
-        background, foreground, accent = "#f3f6f5", "#172722", "#176449"
-        self.window.configure(background=background)
-        style = ttk.Style(self.window)
-        style.theme_use("clam")
-        style.configure(".", background=background, foreground=foreground, font=("Segoe UI", 10))
-        style.configure("Heading.TLabel", font=("Segoe UI", 22, "bold"), foreground=foreground)
-        style.configure("Status.TLabel", font=("Segoe UI", 10, "bold"), foreground=accent)
-        style.configure("Treeview", background="#ffffff", fieldbackground="#ffffff", rowheight=24)
-        style.configure("Treeview.Heading", background="#e3ebe7", relief="flat", padding=(6, 6))
-        style.configure("Accent.TButton", background=accent, foreground="#ffffff", padding=(13, 6))
-        style.map("Accent.TButton", background=[("disabled", "#aabbb2"), ("active", "#0e4c36")])
-        style.map("Treeview", background=[("selected", "#c7e5d7")], foreground=[("selected", foreground)])
-        style.configure("TButton", padding=(8, 5))
+        apply_theme(self.window, ttk)
 
-        page = ttk.Frame(self.window, padding=14)
+        page = ttk.Frame(self.window, padding=(18, 12), style="Canvas.TFrame")
         page.pack(fill="both", expand=True)
-        ttk.Label(page, text="EvalProof", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(page, text="EvalProof", style="Brand.TLabel").pack(anchor="w", pady=(0, 9))
 
-        self.scan_controls = ttk.Frame(page)
+        self.scan_controls = ttk.Frame(page, style="Canvas.TFrame")
         self.scan_controls.pack(fill="x")
-        toolbar = ttk.Frame(self.scan_controls)
-        toolbar.pack(fill="x", pady=(6, 7))
+        toolbar = ttk.Frame(self.scan_controls, style="Canvas.TFrame")
+        toolbar.pack(fill="x", pady=(0, 8))
         self.folder_button = ttk.Button(toolbar, text="Choose folder", command=self.choose_folder)
         self.files_button = ttk.Button(toolbar, text="Choose files", command=self.choose_files)
         self.folder_button.pack(side="left", padx=(0, 6))
         self.files_button.pack(side="left")
         self.run_button = ttk.Button(toolbar, text="Run scan", style="Accent.TButton", command=self.start)
         self.run_button.pack(side="right")
-        ttk.Entry(self.scan_controls, textvariable=self.folder_text, state="readonly").pack(fill="x", pady=(0, 8))
+        self.folder_entry = ttk.Entry(toolbar, textvariable=self.folder_text, state="readonly")
+        self.folder_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
+        self.folder_text.trace_add("write", lambda *_args: self.folder_entry.xview_moveto(1))
 
         self.tabs = ttk.Notebook(page)
         self.tabs.pack(fill="both", expand=True)
@@ -140,10 +131,11 @@ class Desktop:
         self.tabs.add(inputs, text="Inputs")
         self.tabs.add(results, text="Results")
         self.results_tab = results
-        self.compare_tab = ttk.Frame(self.tabs, padding=10)
+        self.compare_tab = ttk.Frame(self.tabs, padding=(14, 11))
         self.tabs.add(self.compare_tab, text="Compare")
         self.compare = ComparePanel(self, self.compare_tab)
         self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
+        self.tabs.enable_traversal()
 
         inputs.columnconfigure(0, weight=3, uniform="inputs")
         inputs.columnconfigure(1, weight=2, uniform="inputs")
@@ -153,7 +145,7 @@ class Desktop:
         rules = ttk.Frame(inputs)
         rules.grid(row=0, column=1, sticky="nsew")
 
-        ttk.Label(datasets, text="Datasets").pack(anchor="w")
+        ttk.Label(datasets, text="Datasets", style="Section.TLabel").pack(anchor="w")
         self.input_table = self.table(datasets, ("File", "Split / role", "Model input"), (170, 94, 125), height=4)
         self.input_table.bind("<<TreeviewSelect>>", self.show_mapping)
         editor = ttk.Frame(datasets)
@@ -174,15 +166,15 @@ class Desktop:
 
         rule_header = ttk.Frame(rules)
         rule_header.pack(fill="x")
-        ttk.Label(rule_header, text="Rules").pack(side="left")
+        ttk.Label(rule_header, text="Rules", style="Section.TLabel").pack(side="left")
         ttk.Button(rule_header, text="Select all", command=self.select_all_rules).pack(side="right")
         rule_frame = ttk.Frame(rules)
         rule_frame.pack(fill="both", expand=True, pady=(4, 6))
         self.rule_list = tk.Listbox(
-            rule_frame, selectmode="extended", exportselection=False, borderwidth=1,
-            relief="solid", background="#ffffff", foreground=foreground,
-            selectbackground="#c7e5d7", selectforeground=foreground,
-            font=("Segoe UI", 10), activestyle="dotbox",
+            rule_frame, selectmode="extended", exportselection=False, borderwidth=0,
+            highlightthickness=1, highlightbackground=BORDER, highlightcolor=FOCUS,
+            background=SURFACE, foreground=TEXT, selectbackground=SELECTED, selectforeground=TEXT,
+            font=(FONT, 10), activestyle="dotbox",
         )
         scroll = ttk.Scrollbar(rule_frame, command=self.rule_list.yview)
         horizontal = ttk.Scrollbar(rule_frame, orient="horizontal", command=self.rule_list.xview)
@@ -194,14 +186,15 @@ class Desktop:
             self.rule_list.insert("end", rule.id.split(".", 1)[-1].replace("_", " "))
         self.select_all_rules()
         self.rule_list.bind("<<ListboxSelect>>", self.describe_rule)
-        description = ttk.Label(rules, textvariable=self.rule_description, wraplength=280, anchor="nw")
+        description = ttk.Label(rules, textvariable=self.rule_description, wraplength=280, anchor="nw",
+                                style="Muted.TLabel", padding=(0, 5))
         description.pack(before=rule_frame, side="bottom", fill="x")
         rules.bind("<Configure>", lambda event: description.configure(wraplength=max(160, event.width - 8)))
 
         result_header = ttk.Frame(results)
         result_header.pack(fill="x", pady=(0, 6))
         self.result_summary = tk.StringVar(value="No scan results")
-        ttk.Label(result_header, textvariable=self.result_summary, style="Status.TLabel").pack(side="left")
+        ttk.Label(result_header, textvariable=self.result_summary, style="Section.TLabel").pack(side="left")
         self.export_button = ttk.Button(result_header, text="Export JSON", command=self.export, state="disabled")
         self.export_button.pack(side="right")
         result_tables = ttk.Frame(results)
@@ -211,18 +204,22 @@ class Desktop:
         for i, frame in enumerate((comparisons, findings)):
             result_tables.rowconfigure(i, weight=1, uniform="results")
             frame.grid(row=i, column=0, sticky="nsew")
+        ttk.Label(comparisons, text="Coverage", style="Muted.TLabel").pack(anchor="w")
         self.pair_table = self.table(
             comparisons, ("Comparison", "Split pair", "Affected / comparable / total", "Coverage"),
-            (160, 145, 215, 120), height=4,
+            (160, 145, 190, 120), height=3, numeric=("Affected / comparable / total",),
         )
-        self.finding_table = self.table(findings, ("Rule or diagnostic", "Severity", "Location"), (270, 80, 240), height=4)
+        ttk.Label(findings, text="Findings and diagnostics", style="Muted.TLabel").pack(anchor="w")
+        self.finding_table = self.table(findings, ("Rule or diagnostic", "Severity", "Location"),
+                                        (270, 80, 240), height=3)
         self.finding_table.bind("<<TreeviewSelect>>", self.show_finding)
         self.finding_text = tk.StringVar()
-        details = ttk.Label(results, textvariable=self.finding_text, anchor="nw", wraplength=680)
+        details = ttk.Label(results, textvariable=self.finding_text, anchor="nw", wraplength=680,
+                            style="Muted.TLabel", padding=(0, 3))
         details.pack(before=result_tables, side="bottom", fill="x", pady=(6, 0))
         results.bind("<Configure>", lambda event: details.configure(wraplength=max(280, event.width - 24)))
 
-        footer = ttk.Frame(page)
+        footer = ttk.Frame(page, style="Canvas.TFrame")
         footer.pack(before=self.tabs, side="bottom", fill="x", pady=(7, 0))
         ttk.Label(footer, textvariable=self.status, style="Status.TLabel").pack(side="left")
         self.progress = ttk.Progressbar(footer, mode="determinate", length=155)
@@ -237,14 +234,18 @@ class Desktop:
         elif not self.scan_controls.winfo_manager():
             self.scan_controls.pack(before=self.tabs, fill="x")
 
-    def table(self, parent, columns, widths, height):
+    def table(self, parent, columns, widths, height, *, numeric=(), stretch=None):
         ttk = self.ttk
         frame = ttk.Frame(parent)
         frame.pack(fill="both", expand=True, pady=(4, 2))
         table = ttk.Treeview(frame, columns=columns, show="headings", height=height, selectmode="browse")
+        table.tag_configure("stripe", background=STRIPE)
+        scale = max(1, .75 * float(self.window.tk.call("tk", "scaling")))
         for name, width in zip(columns, widths):
-            table.heading(name, text=name)
-            table.column(name, width=width, minwidth=45, stretch=True)
+            anchor = "e" if name in numeric else "w"
+            table.heading(name, text=name, anchor=anchor)
+            table.column(name, width=round(width * scale), minwidth=round(45 * scale),
+                         anchor=anchor, stretch=stretch is None or name in stretch)
         scroll = ttk.Scrollbar(frame, command=table.yview)
         horizontal = ttk.Scrollbar(frame, orient="horizontal", command=table.xview)
         table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
@@ -319,7 +320,7 @@ class Desktop:
 
     def refresh_inputs(self, selected=None):
         self.input_table.delete(*self.input_table.get_children())
-        for path in self.paths:
+        for index, path in enumerate(self.paths):
             override = self.overrides.get(path, {})
             settings = override.get("model_input", {})
             fields = list(settings.get("fields", ()))
@@ -327,7 +328,7 @@ class Desktop:
                 fields.append(settings["messages"]["field"] + " (" + ", ".join(settings["messages"]["roles"]) + ")")
             inferred = [role.removesuffix("_dataset").replace("_", " ") for role in self.detected_roles[path]]
             split = override.get("split") or ", ".join(inferred)
-            self.input_table.insert("", "end", iid=path, values=(path, split, ", ".join(fields)))
+            insert_row(self.input_table, index, (path, split, ", ".join(fields)), iid=path)
         target = selected or next(iter(self.paths), None)
         if target:
             self.input_table.selection_set(target)
@@ -549,6 +550,7 @@ class Desktop:
         self.result_summary.set(f"Findings {findings}  |  Diagnostics {len(report['diagnostics'])}  |  "
                                 f"Incomplete: {incomplete} rules / {unindexed} files")
 
+        coverage_index = 0
         for rule, item in coverage.items():
             name = rule.split(".", 1)[-1].replace("_", " ")
             pairs = sorted(item.get("pairs", ()), key=lambda pair: pair["status"] == "not_applicable")
@@ -560,7 +562,8 @@ class Desktop:
                     total = population["total_rows"] if population["total_rows"] is not None else "unknown"
                     counts = f"{pair['affected_target_rows']} / {population['comparable_rows']} / {total}"
                 state = pair.get("reason", pair["status"]).replace("_", " ")
-                self.pair_table.insert("", "end", values=(name, f"{source} -> {target}", counts, state))
+                insert_row(self.pair_table, coverage_index, (name, f"{source} -> {target}", counts, state))
+                coverage_index += 1
             if "pairs" not in item:
                 state = item.get("reason", item["status"]).replace("_", " ")
                 training = item.get("training")
@@ -568,14 +571,16 @@ class Desktop:
                 if training is not None:
                     total = training["total_rows"] if training["total_rows"] is not None else "unknown"
                     counts = f"{item['affected_training_rows']} / {training['comparable_rows']} / {total}"
-                self.pair_table.insert("", "end", values=(name, "", counts, state))
+                insert_row(self.pair_table, coverage_index, (name, "", counts, state))
+                coverage_index += 1
 
-        for item in report["findings"][:1000]:
+        findings = report["findings"][:1000]
+        for index, item in enumerate(findings):
             locations = [self.location(loc) for loc in item["locations"]]
-            row = self.finding_table.insert("", "end", values=(item["rule_id"], item["severity"], " | ".join(locations[:2])))
+            row = insert_row(self.finding_table, index, (item["rule_id"], item["severity"], " | ".join(locations[:2])))
             self.finding_details[row] = f"{item['message']}  {item['recommendation']}"
-        for item in report["diagnostics"][:100]:
-            row = self.finding_table.insert("", "end", values=(item["code"], item["severity"], self.location(item)))
+        for index, item in enumerate(report["diagnostics"][:100], len(findings)):
+            row = insert_row(self.finding_table, index, (item["code"], item["severity"], self.location(item)))
             self.finding_details[row] = item["message"]
         self.export_button.configure(state="normal")
         self.progress.configure(value=float(self.progress["maximum"]))

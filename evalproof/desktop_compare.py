@@ -7,6 +7,7 @@ from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
 
 from evalproof.cli import output_is_input
+from evalproof.desktop_theme import BORDER, FONT, FOCUS, SURFACE, TEXT, insert_row
 
 
 PAGE_SIZE = 100
@@ -157,7 +158,7 @@ class ComparePanel:
         self.labels, self.entries, self.choosers = [], [], []
         for side, title in enumerate(("Baseline", "Candidate")):
             label = tk.StringVar(value="No report selected")
-            ttk.Label(selectors, text=title).grid(row=side, column=0, sticky="w", padx=(0, 8))
+            ttk.Label(selectors, text=title, style="Muted.TLabel").grid(row=side, column=0, sticky="w", padx=(0, 12))
             entry = ttk.Entry(selectors, textvariable=label, state="readonly")
             entry.grid(row=side, column=1, sticky="ew", pady=2)
             button = ttk.Button(selectors, text="Choose JSON...", command=lambda index=side: self.choose(index))
@@ -167,35 +168,42 @@ class ComparePanel:
             self.choosers.append(button)
 
         tools = ttk.Frame(frame)
-        tools.pack(fill="x", pady=(5, 4))
+        tools.pack(fill="x", pady=(7, 9))
         self.swap_button = ttk.Button(tools, text="Swap", command=self.swap)
-        self.swap_button.pack(side="left")
+        self.swap_button.pack(side="right")
         self.run_button = ttk.Button(tools, text="Compare reports", style="Accent.TButton", command=desktop.start_compare)
-        self.run_button.pack(side="left", padx=6)
-        self.export_button = ttk.Button(tools, text="Export JSON", command=self.export)
+        self.run_button.pack(side="right", padx=(0, 6))
+        ttk.Separator(frame).pack(fill="x", pady=(0, 8))
+
+        results_header = ttk.Frame(frame)
+        results_header.pack(fill="x", pady=(0, 4))
+        self.export_button = ttk.Button(results_header, text="Export JSON", command=self.export)
         self.export_button.pack(side="right")
         self.filter = tk.StringVar(value=CHANGES)
-        self.filter_box = ttk.Combobox(tools, textvariable=self.filter, values=(CHANGES, ALL), width=16)
+        self.filter_box = ttk.Combobox(results_header, textvariable=self.filter, values=(CHANGES, ALL), width=15)
         self.filter_box.pack(side="right", padx=6)
         self.filter_box.bind("<<ComboboxSelected>>", self.filter_changed)
         self.summary = tk.StringVar(value="No comparison results")
-        ttk.Label(frame, textvariable=self.summary, style="Status.TLabel").pack(fill="x")
+        ttk.Label(results_header, textvariable=self.summary, style="Section.TLabel").pack(side="left")
         self.table = desktop.table(frame, ("Item", "Baseline", "Candidate", "Change", "Status"),
-                                   (260, 96, 96, 74, 120), height=4)
+                                   (275, 92, 92, 83, 117), height=4,
+                                   numeric=("Baseline", "Candidate", "Change"), stretch=("Item",))
         self.table.bind("<<TreeviewSelect>>", self.select_row)
 
         pagination = ttk.Frame(frame)
         pagination.pack(fill="x")
         self.prev_button = ttk.Button(pagination, text="<", width=3, command=lambda: self.turn(-1))
         self.next_button = ttk.Button(pagination, text=">", width=3, command=lambda: self.turn(1))
-        self.prev_button.pack(side="left")
-        self.next_button.pack(side="left")
+        self.next_button.pack(side="right")
+        self.prev_button.pack(side="right", padx=4)
         self.range = tk.StringVar()
-        ttk.Label(pagination, textvariable=self.range).pack(side="left", padx=6)
+        ttk.Label(pagination, textvariable=self.range, style="Muted.TLabel").pack(side="right", padx=6)
+        ttk.Label(pagination, text="Details", style="Muted.TLabel").pack(side="left")
         detail_frame = ttk.Frame(frame)
         detail_frame.pack(fill="x", pady=(4, 0))
-        self.detail = tk.Text(detail_frame, height=4, wrap="word", state="disabled", font=("Segoe UI", 9),
-                              background="#ffffff", foreground="#172722")
+        self.detail = tk.Text(detail_frame, height=4, wrap="word", state="disabled", font=(FONT, 9),
+                              background=SURFACE, foreground=TEXT, borderwidth=0, padx=8, pady=5,
+                              highlightthickness=1, highlightbackground=BORDER, highlightcolor=FOCUS)
         scrollbar = ttk.Scrollbar(detail_frame, command=self.detail.yview)
         self.detail.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
@@ -269,9 +277,9 @@ class ComparePanel:
         rows = ([] if self.view is None else self.view.rows if self.filter.get() == ALL else self.view.changed)
         self.page = max(0, min(self.page, (len(rows) - 1) // PAGE_SIZE))
         start = self.page * PAGE_SIZE
-        for row in rows[start:start + PAGE_SIZE]:
+        for index, row in enumerate(rows[start:start + PAGE_SIZE]):
             values, details = describe_comparison_row(row)
-            key = self.table.insert("", "end", values=values)
+            key = insert_row(self.table, index, values)
             self.details[key] = details
         self.prev_button.configure(state="normal" if start else "disabled")
         self.next_button.configure(state="normal" if start + PAGE_SIZE < len(rows) else "disabled")
