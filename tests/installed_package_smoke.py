@@ -105,7 +105,7 @@ def main():
 
 def smoke_gui(root):
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import ttk
 
     from evalproof.desktop import Desktop
 
@@ -114,48 +114,81 @@ def smoke_gui(root):
     chosen = dataset / "train-t\u00fcrk[1].jsonl"
     chosen.write_text('{"prompt":"selected fixture"}\n', encoding="utf-8")
     (dataset / "train-t\u00fcrk1.jsonl").write_bytes(b"\xff")
-    window = tk.Tk()
-    window.withdraw()
-    app = None
-    try:
-        app = Desktop(window, tk, ttk, (filedialog, messagebox))
-        app.open_inputs(dataset, [str(chosen)])
-        app.start()
+    scan_reports = (root / "0.json", root / "1.json")
+    profile_project = root / "desktop-profile"
+    profile_project.mkdir()
+    profile_reports = tuple(root / f"desktop-profile-{side}.json" for side in ("before", "after"))
+    for count, report in enumerate(profile_reports, 1):
+        (profile_project / "train.jsonl").write_text('{"question":"fixture"}\n' * count, encoding="utf-8")
+        assert main_for_smoke("profile", profile_project, "--json", "--output", report) == 0
+
+    expected = root / "expected-comparison.json"
+    exported = root / "exported-comparison.json"
+
+    class Dialogs:
+        @staticmethod
+        def asksaveasfilename(**options):
+            return str(exported)
+
+        @staticmethod
+        def showerror(title, message, **options):
+            raise AssertionError(f"{title}: {message}")
+
+    def wait(app):
         deadline = time.monotonic() + 30
         while app.process is not None and time.monotonic() < deadline:
-            window.update()
+            app.window.update()
             time.sleep(0.02)
         if app.process is not None:
             app.cancel()
             app.process.wait(timeout=5)
-            app.scratch.cleanup()
-            raise AssertionError("Timed out waiting for the installed desktop scanner.")
+            raise AssertionError("Timed out waiting for the installed desktop worker.")
+
+    window = tk.Tk()
+    window.withdraw()
+    app = None
+    try:
+        app = Desktop(window, tk, ttk, (Dialogs, Dialogs))
+        app.open_inputs(dataset, [str(chosen)])
+        app.start()
+        wait(app)
         assert app.report["scan"]["artifacts"][0]["path"] == chosen.name
         assert len(app.report["scan"]["artifacts"]) == 1
         assert not app.report["diagnostics"]
         print("Installed Tk desktop scan passed")
 
         app.tabs.select(app.compare_tab)
-        app.compare.paths[:] = [root / "0.json", root / "1.json"]
-        app.compare.update_selection()
+        for kind, paths in (("profile", profile_reports), ("scan", scan_reports)):
+            assert main_for_smoke("compare", *paths, "--json", "--output", expected) == 0
+            app.compare.paths[:] = paths
+            app.compare.update_selection()
+            app.start_compare()
+            wait(app)
+            assert app.compare.view.kind == kind
+            assert app.compare.table.get_children() and app.report is not None
+            app.compare.export()
+            assert exported.read_bytes() == expected.read_bytes()
         app.start_compare()
-        deadline = time.monotonic() + 30
-        while app.process is not None and time.monotonic() < deadline:
-            window.update()
-            time.sleep(0.02)
-        if app.process is not None:
-            app.cancel()
-            app.process.wait(timeout=5)
-            raise AssertionError("Timed out waiting for the installed desktop comparison.")
-        assert app.compare.view.kind == "scan"
-        assert app.compare.table.get_children() and app.report is not None
-        print("Installed Tk desktop comparison passed")
+        app.cancel()
+        wait(app)
+        assert app.compare.view is None and app.status.get() == "Comparison cancelled"
+        print("Installed Tk profile and scan comparisons, export parity, and cancellation passed")
     finally:
         if app is not None:
             app.compare.release()
             if app.scratch is not None:
                 app.scratch.cleanup()
         window.destroy()
+    reopened = tk.Tk()
+    reopened.withdraw()
+    Desktop(reopened, tk, ttk, (Dialogs, Dialogs)).close()
+    print("Installed Tk desktop reopen passed")
+
+
+def main_for_smoke(*args):
+    from evalproof.cli import main
+
+    return main(list(map(str, args)))
 
 
 if __name__ == "__main__":

@@ -77,6 +77,8 @@ scan results put exact split-input directions before observed rule counts.
 Only a successful comparison can be exported. Export writes the complete
 comparison JSON, regardless of the displayed page or filter, and cannot
 replace either input report. Scan results and comparison results are separate.
+The default export filename `evalproof_comparison.json` is excluded by
+default discovery. Keep reports with custom names outside dataset roots.
 
 ## Default Behavior
 

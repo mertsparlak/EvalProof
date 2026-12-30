@@ -54,6 +54,7 @@ DEFAULT_EXCLUDES: List[str] = [
     "coverage/**",
     "evalproof_report.json",
     "evalproof_profile.json",
+    "evalproof_comparison.json",
 ]
 
 DEFAULT_FAIL_ON: str = Severity.HIGH.value

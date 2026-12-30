@@ -43,6 +43,26 @@ def compare(before, after, *options):
     return cli.main(["compare", str(before), str(after), *map(str, options)])
 
 
+@pytest.mark.parametrize("subcommand", ["scan", "profile"])
+def test_default_discovery_does_not_index_comparison_exports(tmp_path, subcommand):
+    profile_path = make_profile(tmp_path, "baseline")
+    root = tmp_path / "baseline"
+    other_json = root / "evaluation_data.json"
+    write_json(other_json, [{"question": "an intended dataset"}])
+    output = tmp_path / "scan_or_profile.json"
+    args = [subcommand, str(root), "--json", "--output", str(output)]
+    assert cli.main(args) == 0
+    before = json.loads(output.read_bytes())[subcommand]["artifacts"]
+    assert any(artifact["path"] == other_json.name for artifact in before)
+    (root / "exports").mkdir()
+    for folder in (root, root / "exports"):
+        path = folder / "evalproof_comparison.json"
+        assert compare(profile_path, profile_path, "--json", "--output", path) == 0
+        assert path.exists()
+    assert cli.main(args) == 0
+    assert json.loads(output.read_bytes())[subcommand]["artifacts"] == before
+
+
 def forbidden(*args, **kwargs):
     pytest.fail("Compare must not inspect datasets, config, or execute rules")
 

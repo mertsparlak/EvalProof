@@ -8,17 +8,27 @@ EvalProof is not an evaluation framework, benchmark runner, prompt optimizer, ob
 
 ## Install
 
-Install from a source checkout:
+Install this project from the [mertsparlak/EvalProof](https://github.com/mertsparlak/EvalProof)
+source repository in a fresh virtual environment. The package named
+`evalproof` on PyPI belongs to a different project; do not use
+`pip install evalproof` to install this tool.
 
 ```powershell
-python -m pip install .
+git clone https://github.com/mertsparlak/EvalProof.git
+cd EvalProof
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
 ```
 
 For local Parquet datasets, install the optional reader:
 
 ```powershell
-python -m pip install ".[parquet]"
+.\.venv\Scripts\python.exe -m pip install ".[parquet]"
 ```
+
+On macOS or Linux, use `.venv/bin/python` instead of
+`.\.venv\Scripts\python.exe`. Activate the environment or run its
+`evalproof` executable directly.
 
 The base package does not require PyArrow. Without the extra, discovered Parquet
 files are reported as skipped with an optional-dependency diagnostic. The reader
@@ -104,6 +114,9 @@ For two scan reports, the same command compares exact split-input overlap
 when both scans selected `contamination.split_input_overlap` and their
 projections and coverage match. Other rule totals are observations only.
 Comparisons do not fail CI for changes.
+
+`evalproof_comparison.json` is ignored by default dataset discovery. Keep
+comparison reports with other filenames outside the dataset directory.
 
 ### Local Dataset Card
 
