@@ -69,11 +69,13 @@ Results from exit codes `0` and `1` are available for export. Cancelled or
 failed attempts have no exportable result. Export requires an explicit
 destination. The project files are left in place.
 
-The desktop **Compare** tab runs the [Compare Command](#compare-command)
+The desktop **Compare** view runs the [Compare Command](#compare-command)
 in a background process with the selected baseline and candidate reports.
 It does not open the original datasets. The table shows up to 100 rows
 per page. Profile results can be filtered to changes and coverage limits;
-scan results put exact split-input directions before observed rule counts.
+that view shows changed values and coverage limits before denominator-only
+changes. Use **All** for the original profile comparison order.
+Scan results put exact split-input directions before observed rule counts.
 Only a successful comparison can be exported. Export writes the complete
 comparison JSON, regardless of the displayed page or filter, and cannot
 replace either input report. Scan results and comparison results are separate.

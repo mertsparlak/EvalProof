@@ -7,18 +7,23 @@ from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
 
 from evalproof.cli import output_is_input
-from evalproof.desktop_theme import BORDER, FONT, FOCUS, SURFACE, TEXT, insert_row
+from evalproof.desktop_theme import ACCENT, BORDER, FONT, FOCUS, STRIPE, TEXT, insert_row
 
 
 PAGE_SIZE = 100
 CHANGES = "Changes & limits"
 ALL = "All"
+MEASUREMENT_LABELS = {
+    "dataset.canonical_field_coverage": "Field coverage",
+    "dataset.input_character_lengths": "Input length",
+}
 
 
 @dataclass(frozen=True)
 class ComparisonView:
     title: str
     kind: str
+    versions: tuple
     rows: list
     changed: list
 
@@ -38,7 +43,8 @@ def load_comparison(path):
         changed = rows
     else:
         changed = [row for row in rows if _show_change(row)]
-    return ComparisonView(f"{kind.title()} comparison | Baseline {left} | Candidate {right}", kind, rows, changed)
+        changed.sort(key=lambda row: row["status"] == "comparable" and row["delta"] == 0)
+    return ComparisonView(f"{kind.title()} comparison", kind, (left, right), rows, changed)
 
 
 def _show_change(row):
@@ -52,6 +58,17 @@ def _show_change(row):
 
 def _label(value):
     return value.replace("_", " ")
+
+
+def _display_path(path, other):
+    if path is None:
+        return "No report selected"
+    depth = 1
+    while other is not None and path != other and depth < len(path.parts) and (
+        path.parts[-depth:] == other.parts[-depth:]
+    ):
+        depth += 1
+    return Path(*path.parts[-depth:]).as_posix()
 
 
 def _number(value, unit):
@@ -115,13 +132,22 @@ def describe_comparison_row(row):
         subject = row["artifact_path"]
         values = [item["index_status"] if item else "Not in report" for item in (before, after)]
     else:
-        subject = f"{row['artifact_path']} | {row['measurement_id'].split('.', 1)[-1].replace('_', ' ')}"
+        metric = row["measurement_id"]
+        label = MEASUREMENT_LABELS.get(metric) or metric.split(".", 1)[-1].replace("_", " ").capitalize()
+        subject = f"{row['artifact_path']} | {label}"
         extras = [row["scope"].get("field"), row["component"]]
         subject += "".join(f" / {part}" for part in extras if part is not None)
         unit = row["unit"]
         values = [_number(item["value"], item.get("unit", unit)) if item else "Not in report"
                   for item in (before, after)]
         impact = _delta(row["delta"], unit)
+        if row["status"] == "comparable":
+            if row["delta"]:
+                status = "Value changed"
+            elif before["population_count"] != after["population_count"]:
+                status = "Population changed"
+            else:
+                status = "Unchanged"
         for title, item in zip(("Baseline", "Candidate"), (before, after)):
             if item:
                 details.append(f"{title}: n={item['population_count']}; {item['coverage']} coverage; "
@@ -151,65 +177,132 @@ class ComparePanel:
         self.paths = [None, None]
         self.page = 0
         self.details = {}
+        self.inspector_side = None
         tk, ttk = desktop.tk, desktop.ttk
+
+        heading = ttk.Frame(frame)
+        heading.pack(fill="x", pady=(0, 9))
+        ttk.Label(heading, text="Compare reports", style="PageTitle.TLabel").pack(side="left")
+        self.run_button = ttk.Button(heading, text="Compare", style="Accent.TButton", command=desktop.start_compare)
+        self.run_button.pack(side="right")
+        self.swap_button = ttk.Button(heading, text="Swap", command=self.swap)
+        self.swap_button.pack(side="right", padx=(0, 6))
+
         selectors = ttk.Frame(frame)
-        selectors.pack(fill="x")
-        selectors.columnconfigure(1, weight=1)
-        self.labels, self.entries, self.choosers = [], [], []
+        selectors.pack(fill="x", pady=(0, 10))
+        self.labels, self.entries, self.choosers, self.versions = [], [], [], []
         for side, title in enumerate(("Baseline", "Candidate")):
+            selectors.columnconfigure(side, weight=1, uniform="reports")
+            source = ttk.Frame(selectors, style="Inset.TFrame", padding=(10, 7))
+            source.grid(row=0, column=side, sticky="nsew", padx=(0, 4) if side == 0 else (4, 0))
+            source.columnconfigure(0, weight=1)
             label = tk.StringVar(value="No report selected")
-            ttk.Label(selectors, text=title, style="Muted.TLabel").grid(row=side, column=0, sticky="w", padx=(0, 12))
-            entry = ttk.Entry(selectors, textvariable=label, state="readonly")
-            entry.grid(row=side, column=1, sticky="ew", pady=2)
-            button = ttk.Button(selectors, text="Choose JSON...", command=lambda index=side: self.choose(index))
-            button.grid(row=side, column=2, padx=(6, 0), pady=2)
+            version = tk.StringVar()
+            ttk.Label(source, text=title, style="Inset.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
+            ttk.Label(source, textvariable=version, style="Inset.TLabel").grid(row=0, column=1, sticky="e")
+            entry = ttk.Entry(source, textvariable=label, width=10, state="readonly")
+            entry.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+            entry.bind("<FocusIn>", lambda _event, index=side: self.show_path(index, full=True))
+            entry.bind("<FocusOut>", lambda _event, index=side: self.show_path(index))
+            button = ttk.Button(source, text="Browse...", width=9, command=lambda index=side: self.choose(index))
+            button.grid(row=1, column=1)
             self.labels.append(label)
             self.entries.append(entry)
             self.choosers.append(button)
+            self.versions.append(version)
 
-        tools = ttk.Frame(frame)
-        tools.pack(fill="x", pady=(7, 9))
-        self.swap_button = ttk.Button(tools, text="Swap", command=self.swap)
-        self.swap_button.pack(side="right")
-        self.run_button = ttk.Button(tools, text="Compare reports", style="Accent.TButton", command=desktop.start_compare)
-        self.run_button.pack(side="right", padx=(0, 6))
-        ttk.Separator(frame).pack(fill="x", pady=(0, 8))
+        ttk.Separator(frame).pack(fill="x")
 
         results_header = ttk.Frame(frame)
-        results_header.pack(fill="x", pady=(0, 4))
+        results_header.pack(fill="x", pady=(7, 3))
         self.export_button = ttk.Button(results_header, text="Export JSON", command=self.export)
         self.export_button.pack(side="right")
         self.filter = tk.StringVar(value=CHANGES)
-        self.filter_box = ttk.Combobox(results_header, textvariable=self.filter, values=(CHANGES, ALL), width=15)
-        self.filter_box.pack(side="right", padx=6)
-        self.filter_box.bind("<<ComboboxSelected>>", self.filter_changed)
+        self.filters = ttk.Frame(results_header)
+        self.filter_buttons = []
+        for mode in (CHANGES, ALL):
+            button = ttk.Button(self.filters, text=mode, command=lambda value=mode: self.select_filter(value))
+            button.pack(side="left", padx=(0, 3))
+            self.filter_buttons.append(button)
         self.summary = tk.StringVar(value="No comparison results")
-        ttk.Label(results_header, textvariable=self.summary, style="Section.TLabel").pack(side="left")
-        self.table = desktop.table(frame, ("Item", "Baseline", "Candidate", "Change", "Status"),
-                                   (275, 92, 92, 83, 117), height=4,
+        summary = ttk.Label(results_header, textvariable=self.summary, style="Section.TLabel")
+        summary.pack(side="left")
+        self.filter_parent = results_header
+
+        self.panes = ttk.Frame(frame)
+        self.panes.pack(fill="both", expand=True)
+        self.table_pane = ttk.Frame(self.panes)
+        self.table = desktop.table(self.table_pane, ("Item", "Baseline", "Candidate", "Change", "Status"),
+                                   (205, 76, 86, 73, 130), height=3,
                                    numeric=("Baseline", "Candidate", "Change"), stretch=("Item",))
         self.table.bind("<<TreeviewSelect>>", self.select_row)
+        self.table.tag_configure("priority", foreground=ACCENT)
 
-        pagination = ttk.Frame(frame)
+        pagination = ttk.Frame(self.table_pane)
         pagination.pack(fill="x")
         self.prev_button = ttk.Button(pagination, text="<", width=3, command=lambda: self.turn(-1))
         self.next_button = ttk.Button(pagination, text=">", width=3, command=lambda: self.turn(1))
         self.next_button.pack(side="right")
         self.prev_button.pack(side="right", padx=4)
         self.range = tk.StringVar()
-        ttk.Label(pagination, textvariable=self.range, style="Muted.TLabel").pack(side="right", padx=6)
-        ttk.Label(pagination, text="Details", style="Muted.TLabel").pack(side="left")
-        detail_frame = ttk.Frame(frame)
-        detail_frame.pack(fill="x", pady=(4, 0))
-        self.detail = tk.Text(detail_frame, height=4, wrap="word", state="disabled", font=(FONT, 9),
-                              background=SURFACE, foreground=TEXT, borderwidth=0, padx=8, pady=5,
-                              highlightthickness=1, highlightbackground=BORDER, highlightcolor=FOCUS)
-        scrollbar = ttk.Scrollbar(detail_frame, command=self.detail.yview)
+        ttk.Label(pagination, textvariable=self.range, style="Muted.TLabel").pack(side="left")
+
+        self.inspector = ttk.Frame(self.panes, style="Inspect.TFrame", padding=(10, 8))
+        ttk.Label(self.inspector, text="Row details", style="InspectHeading.TLabel").pack(anchor="w")
+        self.inspector_summary = ttk.Frame(self.inspector, style="Inspect.TFrame")
+        self.item = tk.StringVar()
+        self.context = tk.StringVar()
+        item_label = ttk.Label(self.inspector_summary, textvariable=self.item, style="InspectHeading.TLabel",
+                               wraplength=190)
+        item_label.pack(fill="x", pady=(4, 2))
+        context_label = ttk.Label(self.inspector_summary, textvariable=self.context, style="Inset.TLabel",
+                                  wraplength=190)
+        context_label.pack(fill="x")
+        def wrap_inspector(event):
+            for label in (item_label, context_label):
+                label.configure(wraplength=max(120, event.width - 4))
+
+        self.inspector_summary.bind("<Configure>", wrap_inspector)
+        values = ttk.Frame(self.inspector_summary, style="Inspect.TFrame")
+        values.pack(fill="x", pady=(9, 4))
+        self.amounts = []
+        for caption in ("Baseline", "Candidate"):
+            cell = ttk.Frame(values, style="Inspect.TFrame")
+            cell.pack(side="left", fill="x", expand=True)
+            ttk.Label(cell, text=caption, style="Inset.TLabel").pack(anchor="w")
+            amount = tk.StringVar()
+            ttk.Label(cell, textvariable=amount, style="InspectValue.TLabel", wraplength=105).pack(anchor="w")
+            self.amounts.append(amount)
+        ttk.Separator(self.inspector_summary).pack(fill="x", pady=(3, 5))
+        self.detail = tk.Text(self.inspector, height=4, width=23, wrap="word", state="disabled", font=(FONT, 9),
+                              background=STRIPE, foreground=TEXT, borderwidth=0, padx=3, pady=4,
+                              highlightthickness=1, highlightbackground=STRIPE, highlightcolor=FOCUS)
+        scrollbar = ttk.Scrollbar(self.inspector, command=self.detail.yview)
         self.detail.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
-        self.detail.pack(side="left", fill="x", expand=True)
+        self.detail.pack(side="left", fill="both", expand=True)
+        self.resize_panes(0)
+        self.panes.bind("<Configure>", lambda event: self.resize_panes(event.width))
         self.draw()
         self.set_busy(False)
+
+    def resize_panes(self, width):
+        scale = max(1, .75 * float(self.desktop.window.tk.call("tk", "scaling")))
+        beside = width >= 880 * scale
+        if beside == self.inspector_side:
+            return
+        self.inspector_side = beside
+        self.panes.rowconfigure(0, weight=1)
+        self.panes.columnconfigure(0, weight=1)
+        self.panes.columnconfigure(1, minsize=round(226 * scale) if beside else 0)
+        self.table_pane.grid(row=0, column=0, sticky="nsew")
+        self.inspector.grid(row=0 if beside else 1, column=1 if beside else 0, sticky="nsew",
+                            padx=(10 if beside else 0, 0), pady=(0 if beside else 7, 0))
+        if beside:
+            self.inspector_summary.pack(before=self.detail, fill="x")
+        else:
+            self.inspector_summary.pack_forget()
+        self.select_row()
 
     def set_busy(self, busy):
         for control in self.choosers:
@@ -217,7 +310,10 @@ class ComparePanel:
         for control in (self.swap_button, self.run_button):
             control.configure(state="normal" if not busy and all(self.paths) else "disabled")
         self.export_button.configure(state="normal" if self.view and not busy else "disabled")
-        self.filter_box.configure(state="readonly" if self.view and self.view.kind == "profile" else "disabled")
+        if self.view and self.view.kind == "profile":
+            self.filters.pack(side="right", padx=5)
+        else:
+            self.filters.pack_forget()
 
     def choose(self, role):
         if self.desktop.process is not None:
@@ -236,16 +332,22 @@ class ComparePanel:
             self.update_selection()
 
     def update_selection(self):
-        for label, entry, path in zip(self.labels, self.entries, self.paths):
-            label.set(str(path) if path is not None else "No report selected")
-            entry.xview_moveto(1)
+        for role in range(2):
+            self.show_path(role)
         self.clear()
         self.desktop.status.set("Ready to compare" if all(self.paths) else "Choose two reports")
+
+    def show_path(self, role, *, full=False):
+        path = self.paths[role]
+        self.labels[role].set(str(path) if full and path is not None else _display_path(path, self.paths[1 - role]))
+        self.entries[role].xview_moveto(1 if full else 0)
 
     def clear(self, message="No comparison results"):
         self.release()
         self.view = None
         self.summary.set(message)
+        for version in self.versions:
+            version.set("")
         self.page = 0
         self.draw()
         self.set_busy(self.desktop.process is not None)
@@ -259,8 +361,14 @@ class ComparePanel:
         self.view, self.path, self.scratch = view, path, scratch
         self.filter.set(CHANGES if view.kind == "profile" else ALL)
         self.summary.set(view.title)
+        for label, version in zip(self.versions, view.versions):
+            label.set(f"v{version}")
         self.filter_changed()
         self.set_busy(False)
+
+    def select_filter(self, value):
+        self.filter.set(value)
+        self.filter_changed()
 
     def filter_changed(self, _event=None):
         self.page = 0
@@ -273,18 +381,29 @@ class ComparePanel:
     def draw(self):
         self.table.delete(*self.table.get_children())
         self.details.clear()
-        self.write_detail("")
         rows = ([] if self.view is None else self.view.rows if self.filter.get() == ALL else self.view.changed)
         self.page = max(0, min(self.page, (len(rows) - 1) // PAGE_SIZE))
         start = self.page * PAGE_SIZE
+        first_changed = None
         for index, row in enumerate(rows[start:start + PAGE_SIZE]):
             values, details = describe_comparison_row(row)
-            key = insert_row(self.table, index, values)
-            self.details[key] = details
+            tag = "priority" if row["status"] == "not_comparable" or (
+                row["type"] == "measurement" and row.get("delta") not in (None, 0)) else None
+            key = insert_row(self.table, index, values, tag=tag)
+            self.details[key] = (row, values, details)
+            if tag and first_changed is None:
+                first_changed = key
+        if self.details:
+            key = first_changed or next(iter(self.details))
+            self.table.selection_set(key)
+            self.table.focus(key)
+        self.select_row()
+        for mode, button in zip((CHANGES, ALL), self.filter_buttons):
+            button.configure(style="Current.Nav.TButton" if self.filter.get() == mode else "TButton")
         self.prev_button.configure(state="normal" if start else "disabled")
         self.next_button.configure(state="normal" if start + PAGE_SIZE < len(rows) else "disabled")
         if rows:
-            self.range.set(f"{start + 1}-{min(start + PAGE_SIZE, len(rows))} / {len(rows)}")
+            self.range.set(f"{start + 1}-{min(start + PAGE_SIZE, len(rows))} / {len(rows)} rows")
         elif self.view is None:
             self.range.set("")
         elif not self.view.rows:
@@ -300,7 +419,25 @@ class ComparePanel:
 
     def select_row(self, _event=None):
         selected = self.table.selection()
-        self.write_detail(self.details.get(selected[0], "") if selected else "")
+        entry = self.details.get(selected[0]) if selected else None
+        if entry is None:
+            self.item.set("")
+            self.context.set("")
+            self.write_detail("")
+            for amount in self.amounts:
+                amount.set("")
+            return
+        row, (subject, baseline, candidate, change, status), details = entry
+        scope, delimiter, item = subject.partition(" | ")
+        self.item.set(item if delimiter else scope)
+        self.context.set(scope if delimiter else row.get("rule_id", ""))
+        for amount, value in zip(self.amounts, (baseline, candidate)):
+            amount.set(value)
+        if self.inspector_side:
+            _, _, notes = details.partition("\n")
+            header = status if change == "-" else f"{status}  |  {change}"
+            details = f"{header}\n\n{notes}" if notes else header
+        self.write_detail(details)
 
     def export(self):
         if self.view is None or self.desktop.process is not None:

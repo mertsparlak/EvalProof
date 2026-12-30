@@ -7,7 +7,7 @@ import time
 import pytest
 
 from evalproof import cli, desktop
-from evalproof.desktop_compare import ALL, describe_comparison_row
+from evalproof.desktop_compare import ALL, describe_comparison_row, load_comparison
 
 
 @pytest.fixture
@@ -93,6 +93,22 @@ def choose(app, dialogs, paths):
         button.invoke()
 
 
+def test_profile_view_prioritizes_value_changes_without_changing_json(tmp_path):
+    baseline, candidate = reports(tmp_path, "profile")
+    output = tmp_path / "comparison.json"
+    assert cli.main(["compare", str(baseline), str(candidate), "--json", "--output", str(output)]) == 0
+    original = output.read_bytes()
+    view = load_comparison(output)
+    assert output.read_bytes() == original
+    assert view.rows == json.loads(original)["changes"]
+    changes = [row for row in view.changed if row.get("delta") not in (0, None)]
+    populations = [row for row in view.changed if row.get("delta") == 0]
+    assert changes and populations
+    assert view.changed.index(changes[-1]) < view.changed.index(populations[0])
+    assert describe_comparison_row(changes[0])[0][-1] == "Value changed"
+    assert describe_comparison_row(populations[0])[0][-1] == "Population changed"
+
+
 @pytest.mark.parametrize("kind", ["profile", "scan"])
 def test_tk_compare_export_swap_and_keep_scan_state(tmp_path, ui, kind):
     app, dialogs = ui
@@ -105,11 +121,17 @@ def test_tk_compare_export_swap_and_keep_scan_state(tmp_path, ui, kind):
     assert str(app.compare.run_button["state"]) == "disabled"
     choose(app, dialogs, [baseline, candidate])
     assert app.compare.labels[0].get() != app.compare.labels[1].get()
+    app.compare.show_path(0, full=True)
+    assert app.compare.labels[0].get() == str(baseline)
     app.compare.run_button.invoke()
     wait(app, lambda: app.process is None)
     assert app.report is scan_state
     assert app.compare.view.kind == kind
     assert app.compare.table.bbox(app.compare.table.get_children()[0])
+    assert not app.compare.inspector_side
+    app.compare.resize_panes(2000)
+    assert app.compare.inspector_side and app.compare.item.get()
+    app.compare.resize_panes(0)
     if kind == "profile":
         changed = next(row for row in app.compare.view.changed if row.get("measurement_id") == "dataset.row_count")
         assert describe_comparison_row(changed)[0][3] == "+1"
@@ -143,9 +165,10 @@ def test_tk_compare_export_swap_and_keep_scan_state(tmp_path, ui, kind):
         assert row["delta"] == -1
     else:
         assert app.compare.view.rows[0]["groups"]["counts"]["no_longer_observed"] == 1
-    app.tabs.select(0)
+    app.nav_buttons[app.tabs.tabs()[0]].invoke()
     app.window.update()
     assert app.scan_controls.winfo_ismapped() and app.report is scan_state
+    assert app.nav_buttons[app.tabs.tabs()[0]]["style"] == "Current.Nav.TButton"
 
 
 def test_tk_compare_mixed_invalid_and_oversized_inputs(tmp_path, ui):

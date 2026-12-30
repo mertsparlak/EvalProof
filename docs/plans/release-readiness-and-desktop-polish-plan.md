@@ -94,3 +94,19 @@ görsel cila sırasında değiştirilmez.
   görüntülendi. İlk görünür satır 760x570 boyutunda ve 150% Tk ölçeğinde
   kontrol edildi. Bu bir tema bağımlılığı değil; yerleşik ttk stili,
   sütun hizası, odak durumu ve görsel hiyerarşi güncellemesidir.
+
+## Çalışma Alanı Yeniden Tasarımı
+
+- [Linear'ın tasarım incelemesi](https://linear.app/now/how-we-redesigned-the-linear-ui)
+  gezinme, başlık ve işlem alanlarının ayrılmasına; [shadcn/ui Data Table](https://ui.shadcn.com/docs/components/base/data-table)
+  sonuç tablosu ile filtre/çıktı kontrollerinin hiyerarşisine referans.
+  [GitHub Desktop](https://docs.github.com/en/desktop/making-changes-in-a-branch/committing-and-reviewing-changes-to-your-project-in-github-desktop)
+  baseline/candidate yönünün ve seçili farkın açık tutulmasına referans.
+- [AI Elements](https://github.com/vercel/ai-elements) ve [Prompt Kit](https://github.com/ibelick/prompt-kit)
+  incelendi. Sohbet odaklı parçalar aktarılmadı. Yerel Tk bileşenleri ve
+  uygulamanın paleti korunuyor; üçüncü taraf kodu, logo, görsel veya
+  bağımlılık alınmadı.
+- Sonuç görünümünde değer farkları ve kapsam sınırları, yalnız paydası
+  değişen ölçümlerden önce gelir. Seçilen satırın iki değeri, kapsamı
+  ve nedeni geniş ekranda sağda, dar ekranda altta. Bu sunum önceliği
+  veri, kural, CLI veya dışa aktarılan JSON sözleşmesi değildir.
