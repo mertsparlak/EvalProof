@@ -1,4 +1,4 @@
-"""Compare reported profile observations without reopening dataset artifacts."""
+"""Read comparison inputs and compare profile observations without reopening artifacts."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -11,8 +11,8 @@ from evalproof import __version__
 from evalproof.finding import canonical_json_dumps
 
 
-class InvalidProfile(ValueError):
-    """A report cannot be compared under the profile contract."""
+class InvalidReport(ValueError):
+    """A report violates the comparison input contract."""
 
 
 ROW_COUNT = "dataset.row_count"
@@ -41,9 +41,9 @@ class Profile:
     unsupported_count: int
 
 
-def _require(condition, message="Invalid profile report fields."):
+def _require(condition, message="Invalid report fields."):
     if not condition:
-        raise InvalidProfile(message)
+        raise InvalidReport(message)
 
 
 def _safe_text(value):
@@ -55,7 +55,7 @@ def _safe_text(value):
 def _path(value):
     _require(_safe_text(value) and "\\" not in value and ":" not in value
              and all(part not in {"", ".", ".."} for part in value.split("/")),
-             "Invalid artifact path in profile report.")
+             "Invalid artifact path in report.")
     return value
 
 
@@ -74,14 +74,14 @@ def _fraction(value):
 def _object(pairs):
     result = {}
     for key, value in pairs:
-        _require(key not in result, "Duplicate key in profile JSON.")
+        _require(key not in result, "Duplicate key in report JSON.")
         result[key] = value
     return result
 
 
 def _finite(token):
     number = float(token)
-    _require(math.isfinite(number), "Nonfinite number in profile JSON.")
+    _require(math.isfinite(number), "Nonfinite number in report JSON.")
     return number
 
 
@@ -109,20 +109,29 @@ def _measurement_values(mid, value, parameters):
     return {None: value}
 
 
-def decode_profile(payload: bytes) -> Profile:
+def decode_document(payload: bytes) -> tuple[dict, str, str]:
     try:
         envelope = json.loads(payload.decode("utf-8-sig"), object_pairs_hook=_object,
                               parse_float=_finite, parse_constant=_finite)
-    except InvalidProfile:
+    except InvalidReport:
         raise
     except (UnicodeError, ValueError, RecursionError) as error:
-        raise InvalidProfile("Invalid UTF-8 JSON profile report.") from error
+        raise InvalidReport("Invalid UTF-8 JSON report.") from error
     _require(isinstance(envelope, dict))
-    _require(envelope.get("report_type") == "profile" and "scan" not in envelope,
-             "Compare supports only EvalProof profile reports.")
-    _require(envelope.get("schema_version") == "1.0", "Unsupported profile report schema version.")
-    tool, profile, rows = (envelope.get(key) for key in ("tool", "profile", "measurements"))
+    if envelope.get("report_type") == "profile" and "scan" not in envelope:
+        kind = "profile"
+    elif "report_type" not in envelope and "profile" not in envelope and isinstance(envelope.get("scan"), dict):
+        kind = "scan"
+    else:
+        raise InvalidReport("Compare supports only EvalProof profile or scan reports.")
+    _require(envelope.get("schema_version") == "1.0", "Unsupported report schema version.")
+    tool = envelope.get("tool")
     _require(isinstance(tool, dict) and tool.get("name") == "evalproof" and _matches(VERSION, tool.get("version")))
+    return envelope, kind, tool["version"]
+
+
+def parse_profile(envelope: dict, version: str) -> Profile:
+    profile, rows = envelope.get("profile"), envelope.get("measurements")
     _require(isinstance(profile, dict) and profile.get("root") == "." and isinstance(rows, list))
     _require(isinstance(profile.get("artifacts"), list))
 
@@ -172,7 +181,7 @@ def decode_profile(payload: bytes) -> Profile:
             "parameters": canonical_json_dumps(parameters), "population_count": row["population_count"],
             "coverage": coverage["status"],
         }
-    return Profile(tool["version"], artifacts, measurements, unsupported)
+    return Profile(version, artifacts, measurements, unsupported)
 
 
 def _observation(row, part, artifact):
@@ -248,13 +257,17 @@ def compare_profiles(baseline: Profile, candidate: Profile) -> dict:
     summary["unsupported_measurements"] = {
         "baseline": baseline.unsupported_count, "candidate": candidate.unsupported_count,
     }
+    return comparison_report("profile", baseline.version, candidate.version, summary, changes)
+
+
+def comparison_report(input_type, baseline_version, candidate_version, summary, changes):
     return {
         "schema_version": "1.0", "report_type": "comparison",
         "tool": {"name": "evalproof", "version": __version__},
         "comparison": {
-            "input_type": "profile",
-            **{side: {"schema_version": "1.0", "tool_version": profile.version}
-               for side, profile in (("baseline", baseline), ("candidate", candidate))},
+            "input_type": input_type,
+            "baseline": {"schema_version": "1.0", "tool_version": baseline_version},
+            "candidate": {"schema_version": "1.0", "tool_version": candidate_version},
         },
         "summary": summary, "changes": changes,
     }

@@ -1,7 +1,6 @@
 # Dataset Sürümü Karşılaştırması
 
-Durum: A dilimi uygulandı ve doğrulandı. B bu teslimatın dışında;
-uygulama onayı verilmedi.
+Durum: A ve B dilimleri uygulandı ve doğrulandı.
 
 ## Hedef
 
@@ -209,3 +208,16 @@ sayıldı. Her iki sürümde kapsam tamdı. Cevap alanı farkı v2.0'ın
 cevapsız sorularını yansıtır; kalite hatası veya çıkış kodu üretmez.
 Aynı iki profilin stdout karşılaştırması byte düzeyinde tekrarlandı;
 dosyaya yazılan JSON aynı karşılaştırmayı taşıdı.
+
+## B Doğrulama Kaydı
+
+A'daki resmî SQuAD sürümlerinin tam train ve dev bölümleri tekrar
+taranarak `question` seçildi. `train -> validation` yönünde
+etkilenen satırlar 1.1'de 6 / 10.570, 2.0'da 7 / 11.873:
+4 yeni grup, 3 artık gözlenmeyen grup, 3 korunan grup ve hiçbir
+korunan grupta etki değişikliği yok. Soru metinlerinin bağımsız
+kesim ve çokluk sayımı tüm bu sonuçları doğruladı. Public test
+bölümü taranmadığından iki test yönünde fark üretilmedi.
+Bu bir soru metni karşılaştırmasıdır; pasajlar ve eğitim geçmişi
+hakkında sızıntı iddiası değildir. Aynı girdilerle JSON byte
+düzeyinde aynı kaldı.

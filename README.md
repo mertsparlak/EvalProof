@@ -95,7 +95,10 @@ evalproof compare reports/v1-profile.json reports/v2-profile.json --json --outpu
 Compare reads two profile reports without reopening the datasets. It shows
 changes in comparable measurements and their populations, including duplicate
 rates and sample ID coverage. Partial observations have no numeric delta.
-It does not compare scan findings or fail CI when a measurement changes.
+For two scan reports, the same command compares exact split-input overlap
+when both scans selected `contamination.split_input_overlap` and their
+projections and coverage match. Other rule totals are observations only.
+Comparisons do not fail CI for changes.
 
 ### Local Dataset Card
 

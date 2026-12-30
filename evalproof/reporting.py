@@ -239,6 +239,8 @@ def render_comparison_summary(report):
     summary = report["summary"]
     baseline = report["comparison"]["baseline"]["tool_version"]
     candidate = report["comparison"]["candidate"]["tool_version"]
+    if report["comparison"]["input_type"] == "scan":
+        return _render_scan_comparison(report, baseline, candidate)
     lines = [f"EvalProof Profile Comparison (baseline {baseline} -> candidate {candidate})"]
     for kind, label in (("artifact", "Artifacts"), ("measurement", "Measurements")):
         counts = summary[kind]
@@ -288,4 +290,44 @@ def render_comparison_summary(report):
         lines.append(f"  ... {len(visible) - 20} additional rows in JSON output")
     if not visible:
         lines.append("No differences or coverage limitations to display.")
+    return "\n".join(lines)
+
+
+def _render_scan_comparison(report, baseline, candidate):
+    lines = [f"EvalProof Scan Comparison (baseline {baseline} -> candidate {candidate})"]
+
+    def observed(side):
+        if side is None:
+            return "unavailable"
+        if side["affected_target_ratio"] is None:
+            return side.get("reason", side["status"]).replace("_", " ")
+        return (f"{side['affected_target_rows']}/{side['target']['comparable_rows']} affected "
+                f"({side['affected_target_ratio']:.2%}, {side['status']})")
+
+    pairs = [item for item in report["changes"] if item["type"] == "split_pair"]
+    if pairs:
+        lines.append("Exact split-input overlap:")
+    for pair in pairs:
+        direction = " -> ".join(pair["splits"])
+        effect = f"{observed(pair['baseline'])} -> {observed(pair['candidate'])}"
+        if pair["groups"] is None:
+            reason = ", ".join(code.replace("_", " ") for code in pair["reasons"])
+            lines.append(f"  {direction}: {effect} [not comparable: {reason}]")
+        else:
+            groups = pair["groups"]
+            counts = groups["counts"]
+            lines.append(f"  {direction}: {effect}; groups: {counts['added']} added, "
+                         f"{counts['no_longer_observed']} no longer observed, {counts['retained']} retained "
+                         f"({groups['retained_impact_changed']} changed impact)")
+
+    observations = [item for item in report["changes"] if item["type"] == "rule_observation"]
+    lines.append(f"Reported findings by rule ({len(observations)} rules; counts only):")
+    visible = [item for item in observations if item["baseline"] != item["candidate"] or item["baseline"]]
+    for item in visible[:20]:
+        before, after = ("inactive" if item[key] is None else item[key] for key in ("baseline", "candidate"))
+        lines.append(f"  {item['rule_id']}: {before} -> {after}")
+    if not visible:
+        lines.append("  No nonzero counts or rule selection changes.")
+    if len(visible) > 20:
+        lines.append(f"  ... {len(visible) - 20} additional rows in JSON output")
     return "\n".join(lines)

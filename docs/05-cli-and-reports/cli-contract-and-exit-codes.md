@@ -110,13 +110,18 @@ the uncolored renderer. [JSON Report](json-report.md#profile-report) owns JSON.
 ## Compare Command
 
 `evalproof compare BASELINE_REPORT CANDIDATE_REPORT [--json] [--output PATH]`
-accepts two local EvalProof profile reports of at most 64 MiB each. It does
+accepts two local EvalProof reports of the same type (profile or scan),
+of at most 64 MiB each. It does
 not read the dataset, discover artifacts, execute rules or read configuration.
-Scan reports are not supported. Help returns 0 without reading inputs.
+Help returns 0 without reading inputs. To compare exact split leakage,
+scan both versions with `--rules contamination.split_input_overlap`
+and the same explicit split paths and model-input projections.
 
 The default output is a terminal summary with no report written to disk. It
 shows artifact and measurement counts, limitations and up to 20 changed or
-limited rows. Fraction differences appear as percentage points.
+limited rows for profiles. Scan summaries list exact split directions first,
+then up to 20 nonzero or changed observed rule counts. Fraction differences
+in profiles appear as percentage points.
 `--json` emits only JSON unless `--output` is supplied; then an atomic
 write is followed by a short confirmation. No input report may be the output
 target, including path aliases. [JSON Report](json-report.md#comparison-report)

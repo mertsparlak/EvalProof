@@ -227,11 +227,14 @@ unchanged, without report_type or measurements additions.
 
 ## Comparison Report
 
-Profile comparisons have their own envelope:
+Comparisons have their own envelope:
 
 - `schema_version: "1.0"`, `report_type: "comparison"` and runtime `tool`.
-- `comparison.input_type: "profile"`. Each of `comparison.baseline` and
+- `comparison.input_type` is `"profile"` or `"scan"`. Each of `comparison.baseline` and
   `comparison.candidate` carries `schema_version` and `tool_version`.
+
+### Profile Differences
+
 - `summary.artifact` and `summary.measurement` count emitted rows by
   status. Only observed statuses appear. `summary.unsupported_measurements`
   counts skipped measurement instances separately for each side.
@@ -270,6 +273,51 @@ component. The result contains no timestamps, source report paths, raw
 category values, evidence or diagnostic messages from the input reports.
 Report contents are not used to open dataset paths. This contract does not
 change either input schema.
+
+### Scan Differences
+
+- `summary.rule_observation` counts `observed_only` rows. Their
+  `baseline` and `candidate` are counts of reported findings by
+  `rule_id`; null means inactive, zero means active with no reported findings.
+  These rows have no delta, as counts alone do not establish a change in issues.
+- `summary.split_pair` counts present pair statuses. If either report ran
+  `contamination.split_input_overlap`, `changes` includes its three
+  directional `split_pair` rows. Each carries `rule_id`, `splits`,
+  `status` (`comparable` or `not_comparable`), sorted `reasons`,
+  `baseline`, `candidate`, `delta`, and `groups`. Rules sort by ID;
+  split directions follow in lexicographic order.
+- Pair observations carry reported `status`, `source` and `target`
+  populations, `affected_target_rows` and `affected_target_ratio`.
+  A population carries `artifacts`, `observed_rows`, `total_rows`,
+  `comparable_rows` and `has_exclusions`. Missing populations or
+  unusable pair observations are null. A direction not applied may
+  carry a `reason` (`missing_split` or `no_comparable_rows`);
+  unavailable impact is null, never inferred to be zero.
+- A pair is comparable only when both reports used the same tool version,
+  ran the rule and applied that direction with complete, nonempty
+  populations and matching artifact sets and model-input selections.
+  Unique group keys and valid evidence must account for the entire
+  reported affected-row count. The reasons are
+  `tool_version_mismatch`, `artifact_scope_mismatch`, or
+  `model_input_mismatch`, or carry a `baseline_`/`candidate_` prefix:
+  `rule_inactive`, `missing_pair_coverage`, `invalid_pair_coverage`,
+  `coverage_not_applied`, `incomplete_population`, `missing_model_input`,
+  `invalid_group_evidence`, `group_count_mismatch`. Without comparability,
+  both `delta` and `groups` are null.
+- For a comparable direction, `delta` is candidate minus baseline for
+  the affected rows and the unchanged-unit ratio. `groups.counts`
+  has `added`, `no_longer_observed`, and `retained`. The key is the
+  directional input hash, not the finding fingerprint; hashes used as
+  keys are not emitted. `groups.retained_impact_changed` counts retained
+  groups whose affected target rows changed. `groups.representatives`
+  has at most 10 matches per state in input-hash order; each side is
+  null or contains only `finding_fingerprint` and `affected_target_rows`.
+  Truncation in the input finding's row examples does not limit group counts.
+
+These comparisons describe only the observed projections. A target row
+can contribute to multiple directions; directional counts must not be
+summed as a count of distinct rows. Other rules, including near-duplicate
+rules, do not produce semantic comparison groups.
 
 ## Rule Execution Coverage
 

@@ -47,6 +47,9 @@ def main():
             report = json.loads(report_path.read_text(encoding="utf-8"))
             assert report["tool"]["version"] == expected
             assert report["schema_version"] == "1.0"
+        scan_comparison = json.loads(run(["compare", root / "0.json", root / "1.json", "--json"], 0))
+        assert scan_comparison["comparison"]["input_type"] == "scan"
+        assert scan_comparison["summary"]["rule_observation"] == {"observed_only": 32}
         project = root / "dataset"
         project.mkdir()
         profile_output = root / "profile.json"
