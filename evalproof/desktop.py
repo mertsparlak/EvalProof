@@ -15,6 +15,7 @@ import yaml
 from evalproof.artifact import create_artifact_from_file, detect_file_format
 from evalproof.cli import main, write_json_report
 from evalproof.config import ConfigError, load_config, parse_and_validate_config_dict
+from evalproof.desktop_compare import ComparePanel, load_comparison
 from evalproof.discovery import discover_files, select_files
 from evalproof.rule_engine import default_registry
 
@@ -32,14 +33,21 @@ def scan_arguments(root, files, rule_ids, output, config=None):
     return args
 
 
-def _stream_worker(process, messages):
+def _stream_worker(process, messages, comparison_path=None):
     with process.stdout:
         for line in process.stdout:
             if line.startswith(PROGRESS_PREFIX):
                 messages.put(("progress", json.loads(line[len(PROGRESS_PREFIX):])))
             elif line.strip():
                 messages.put(("log", line.strip()))
-    messages.put(("exit", process.wait()))
+    code = process.wait()
+    if code == 0 and comparison_path is not None:
+        try:
+            messages.put(("comparison", load_comparison(comparison_path)))
+        except (OSError, ValueError, KeyError, TypeError):
+            messages.put(("log", "Could not read the comparison result."))
+            code = 6
+    messages.put(("exit", code))
 
 
 def _worker(arguments):
@@ -72,6 +80,8 @@ class Desktop:
         self.detected_roles = {}
         self.report = None
         self.process = None
+        self.job = None
+        self.comparison_view = None
         self.scratch = None
         self.cancelled = False
         self.closing = False
@@ -111,7 +121,9 @@ class Desktop:
         page.pack(fill="both", expand=True)
         ttk.Label(page, text="EvalProof", style="Heading.TLabel").pack(anchor="w")
 
-        toolbar = ttk.Frame(page)
+        self.scan_controls = ttk.Frame(page)
+        self.scan_controls.pack(fill="x")
+        toolbar = ttk.Frame(self.scan_controls)
         toolbar.pack(fill="x", pady=(6, 7))
         self.folder_button = ttk.Button(toolbar, text="Choose folder", command=self.choose_folder)
         self.files_button = ttk.Button(toolbar, text="Choose files", command=self.choose_files)
@@ -119,9 +131,7 @@ class Desktop:
         self.files_button.pack(side="left")
         self.run_button = ttk.Button(toolbar, text="Run scan", style="Accent.TButton", command=self.start)
         self.run_button.pack(side="right")
-        self.cancel_button = ttk.Button(toolbar, text="Cancel", command=self.cancel, state="disabled")
-        self.cancel_button.pack(side="right", padx=6)
-        ttk.Entry(page, textvariable=self.folder_text, state="readonly").pack(fill="x", pady=(0, 8))
+        ttk.Entry(self.scan_controls, textvariable=self.folder_text, state="readonly").pack(fill="x", pady=(0, 8))
 
         self.tabs = ttk.Notebook(page)
         self.tabs.pack(fill="both", expand=True)
@@ -130,6 +140,10 @@ class Desktop:
         self.tabs.add(inputs, text="Inputs")
         self.tabs.add(results, text="Results")
         self.results_tab = results
+        self.compare_tab = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(self.compare_tab, text="Compare")
+        self.compare = ComparePanel(self, self.compare_tab)
+        self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
 
         inputs.columnconfigure(0, weight=3, uniform="inputs")
         inputs.columnconfigure(1, weight=2, uniform="inputs")
@@ -213,7 +227,15 @@ class Desktop:
         ttk.Label(footer, textvariable=self.status, style="Status.TLabel").pack(side="left")
         self.progress = ttk.Progressbar(footer, mode="determinate", length=155)
         self.progress.pack(side="right")
+        self.cancel_button = ttk.Button(footer, text="Cancel", command=self.cancel, state="disabled")
+        self.cancel_button.pack(side="right", padx=(0, 6))
         self.run_button.configure(state="disabled")
+
+    def change_tab(self, _event=None):
+        if self.tabs.select() == str(self.compare_tab):
+            self.scan_controls.pack_forget()
+        elif not self.scan_controls.winfo_manager():
+            self.scan_controls.pack(before=self.tabs, fill="x")
 
     def table(self, parent, columns, widths, height):
         ttk = self.ttk
@@ -369,34 +391,60 @@ class Desktop:
             self.message_box.showerror("Invalid scan configuration", str(error), parent=self.window)
             return
         self.clear_results()
+        try:
+            folder = self.prepare_job("scan")
+            config_path = folder / "config.yaml"
+            config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+            self.start_worker(scan_arguments(self.root, self.files, rules, self.report_path, config_path))
+        except OSError as error:
+            self.finish(None, str(error))
+
+    def start_compare(self):
+        if self.process is not None or not all(self.compare.paths):
+            return
+        self.compare.clear("Comparing reports...")
+        try:
+            self.prepare_job("comparison")
+            self.start_worker(["compare", *(str(path) for path in self.compare.paths),
+                               "--json", "--output", str(self.report_path)])
+        except OSError as error:
+            self.finish(None, str(error))
+
+    def prepare_job(self, kind):
+        self.job = kind
         self.cancelled = False
+        self.comparison_view = None
         self.messages = SimpleQueue()
+        self.last_log = ""
         self.scratch = TemporaryDirectory(prefix="evalproof-desktop-")
         folder = Path(self.scratch.name)
         self.report_path = folder / "report.json"
-        config_path = folder / "config.yaml"
-        args = scan_arguments(self.root, self.files, rules, self.report_path, config_path)
-        try:
-            config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-            self.process = subprocess.Popen(
-                [sys.executable, "-B", "-m", "evalproof.desktop", "--worker", *args],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except OSError as error:
-            self.finish(None, str(error))
-            return
-        Thread(target=_stream_worker, args=(self.process, self.messages), daemon=True).start()
+        return folder
+
+    def start_worker(self, args):
+        self.process = subprocess.Popen(
+            [sys.executable, "-B", "-m", "evalproof.desktop", "--worker", *args],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        is_comparison = self.job == "comparison"
+        path = self.report_path if is_comparison else None
+        Thread(target=_stream_worker, args=(self.process, self.messages, path), daemon=True).start()
         self.set_busy(True)
-        self.status.set("Starting scan")
-        self.last_log = ""
+        self.status.set("Comparing reports" if is_comparison else "Starting scan")
+        if is_comparison:
+            self.progress.configure(mode="indeterminate")
+            self.progress.start(12)
         self.window.after(75, self.poll)
 
     def set_busy(self, busy):
         state = "disabled" if busy else "normal"
-        for button in (self.folder_button, self.files_button, self.run_button, self.mapping_button):
+        for button in (self.folder_button, self.files_button):
             button.configure(state=state)
+        self.run_button.configure(state="normal" if not busy and self.paths else "disabled")
+        self.mapping_button.configure(state="normal" if not busy and self.input_table.selection() else "disabled")
+        self.compare.set_busy(busy)
         self.cancel_button.configure(state="normal" if busy else "disabled")
 
     def poll(self):
@@ -410,6 +458,9 @@ class Desktop:
                 return
             if event == "log":
                 self.last_log = value
+            elif event == "comparison":
+                if not self.cancelled:
+                    self.comparison_view = value
             elif not self.cancelled:
                 stage = value["stage"]
                 if stage == "index":
@@ -423,8 +474,27 @@ class Desktop:
 
     def finish(self, code, message):
         self.process = None
+        is_comparison = self.job == "comparison"
+        self.job = None
         self.set_busy(False)
-        if self.cancelled:
+        if is_comparison:
+            self.progress.stop()
+            self.progress.configure(mode="determinate", value=0)
+            if self.cancelled:
+                self.compare.clear("Comparison cancelled")
+                self.status.set("Comparison cancelled")
+            elif code == 0 and self.comparison_view is not None:
+                self.compare.show(self.comparison_view, self.report_path, self.scratch)
+                self.scratch = None
+                self.status.set("Comparison complete")
+            else:
+                self.compare.clear("Comparison failed")
+                self.status.set("Comparison failed")
+                if not self.closing:
+                    self.message_box.showerror("Comparison failed", message or "No comparison report was produced.",
+                                               parent=self.window)
+            self.comparison_view = None
+        elif self.cancelled:
             self.status.set("Scan cancelled")
         elif code in (0, 1) and self.report_path.is_file():
             try:
@@ -441,18 +511,20 @@ class Desktop:
             self.scratch.cleanup()
             self.scratch = None
         if self.closing:
+            self.compare.release()
             self.window.destroy()
 
     def cancel(self):
         if self.process is not None:
             self.cancelled = True
-            self.status.set("Cancelling scan")
+            self.status.set("Cancelling comparison" if self.job == "comparison" else "Cancelling scan")
             if self.process.poll() is None:
                 self.process.terminate()
             self.cancel_button.configure(state="disabled")
 
     def close(self):
         if self.process is None:
+            self.compare.release()
             self.window.destroy()
         else:
             self.closing = True

@@ -43,6 +43,11 @@ and input mappings, and select the rules to run. The results tab shows
 findings and coverage and can export the complete JSON report. The desktop
 entry point requires a Python installation with Tcl/Tk.
 
+In the desktop **Compare** tab, choose a baseline and a candidate JSON
+report, both profile or both scan. Inspect the differences and coverage
+limits, then export the full comparison if needed. The datasets are not
+opened again.
+
 To choose literal files from the CLI, use one `--file` per input:
 
 ```shell

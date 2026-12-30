@@ -116,6 +116,7 @@ def smoke_gui(root):
     (dataset / "train-t\u00fcrk1.jsonl").write_bytes(b"\xff")
     window = tk.Tk()
     window.withdraw()
+    app = None
     try:
         app = Desktop(window, tk, ttk, (filedialog, messagebox))
         app.open_inputs(dataset, [str(chosen)])
@@ -133,7 +134,27 @@ def smoke_gui(root):
         assert len(app.report["scan"]["artifacts"]) == 1
         assert not app.report["diagnostics"]
         print("Installed Tk desktop scan passed")
+
+        app.tabs.select(app.compare_tab)
+        app.compare.paths[:] = [root / "0.json", root / "1.json"]
+        app.compare.update_selection()
+        app.start_compare()
+        deadline = time.monotonic() + 30
+        while app.process is not None and time.monotonic() < deadline:
+            window.update()
+            time.sleep(0.02)
+        if app.process is not None:
+            app.cancel()
+            app.process.wait(timeout=5)
+            raise AssertionError("Timed out waiting for the installed desktop comparison.")
+        assert app.compare.view.kind == "scan"
+        assert app.compare.table.get_children() and app.report is not None
+        print("Installed Tk desktop comparison passed")
     finally:
+        if app is not None:
+            app.compare.release()
+            if app.scratch is not None:
+                app.scratch.cleanup()
         window.destroy()
 
 

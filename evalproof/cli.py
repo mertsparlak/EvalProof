@@ -95,6 +95,12 @@ def write_json_report(path: Path, report: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def output_is_input(output: Path, inputs) -> bool:
+    resolved = output.resolve()
+    exists = output.exists()
+    return any(resolved == path.resolve() or (exists and path.exists() and output.samefile(path)) for path in inputs)
+
+
 def rule_fails_default_ci(rule_id: str, severity: str) -> bool:
     confidence = RULE_CONFIDENCE.get(rule_id, "likely")
     if confidence == "heuristic":
@@ -423,8 +429,7 @@ def run_compare(args: argparse.Namespace) -> int:
     report = compare(baseline, candidate)
     if output is not None:
         try:
-            if any(output.resolve() == path.resolve() or (output.exists() and output.samefile(path))
-                   for path in paths):
+            if output_is_input(output, paths):
                 print("Invalid CLI usage: output must not overwrite an input report.", file=sys.stderr)
                 return 2
             write_json_report(output, report)
