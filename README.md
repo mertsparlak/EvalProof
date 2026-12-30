@@ -1,4 +1,4 @@
-# EvalProof
+# <img src="docs/assets/evalproof-mark.svg" width="32" height="32" align="middle" alt=""> EvalProof
 
 Verify your LLM datasets and evaluation artifacts before you trust the results.
 
