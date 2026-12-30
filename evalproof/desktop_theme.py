@@ -14,6 +14,26 @@ FOCUS = "#287c6c"
 FONT = "Segoe UI"
 
 
+def brand_mark(parent, tk, scale):
+    """Draw the EvalProof E/check monogram at the current Tk scale."""
+    size = round(28 * scale)
+    mark = tk.Canvas(parent, width=size, height=size, borderwidth=0, highlightthickness=0,
+                     background=CANVAS, takefocus=False)
+
+    def points(*coords):
+        return [coord * size / 28 for coord in coords]
+
+    mark.create_polygon(*points(5, 0, 23, 0, 28, 5, 28, 23, 23, 28, 5, 28, 0, 23, 0, 5), fill=ACCENT)
+    for stroke in (
+        (18, 7, 8, 7, 8, 20, 10.4, 20),
+        (8, 13.5, 12.5, 13.5),
+        (12.4, 16.6, 15.6, 19.8, 21.7, 13.7),
+    ):
+        mark.create_line(*points(*stroke), fill=SURFACE, width=2.25 * scale,
+                         capstyle="round", joinstyle="round")
+    return mark
+
+
 def apply_theme(window, ttk):
     window.configure(background=CANVAS)
     style = ttk.Style(window)

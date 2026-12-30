@@ -18,7 +18,7 @@ from evalproof.cli import main, write_json_report
 from evalproof.config import ConfigError, load_config, parse_and_validate_config_dict
 from evalproof.desktop_compare import ComparePanel, load_comparison
 from evalproof.desktop_theme import (
-    ACCENT, BORDER, FONT, FOCUS, SELECTED, STRIPE, SURFACE, TEXT, apply_theme, insert_row,
+    BORDER, FONT, FOCUS, SELECTED, STRIPE, SURFACE, TEXT, apply_theme, brand_mark, insert_row,
 )
 from evalproof.discovery import discover_files, select_files
 from evalproof.rule_engine import default_registry
@@ -116,8 +116,7 @@ class Desktop:
         ttk.Separator(self.window, orient="vertical").pack(side="left", fill="y")
         brand = ttk.Frame(rail, style="Canvas.TFrame")
         brand.pack(fill="x", pady=(0, 26))
-        tk.Label(brand, text="E", font=(FONT, 10, "bold"), foreground=SURFACE, background=ACCENT,
-                 padx=6, pady=2).pack(side="left", padx=(0, 5))
+        brand_mark(brand, tk, scale).pack(side="left", padx=(0, 6))
         ttk.Label(brand, text="EvalProof", style="Brand.TLabel").pack(side="left")
         ttk.Label(rail, text=f"v{__version__}", style="RailCaption.TLabel").pack(side="bottom", anchor="w")
 
